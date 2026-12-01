@@ -1,0 +1,350 @@
+import AppKit
+import ApplicationServices
+
+struct AXNodeRefs {
+    var stateID: String
+    var nodes: [[String: Any]]
+    var roots: [String]
+}
+
+/// Holds AXUIElement references for one observed state. Refs from an older
+/// state are rejected so a click can never target a stale element.
+final class AXStore {
+    private var elements: [String: AXUIElement] = [:]
+    private var counter = 0
+    private(set) var stateID = UUID().uuidString
+
+    func reset() {
+        elements.removeAll()
+        counter = 0
+        stateID = UUID().uuidString
+    }
+
+    func element(_ ref: String) -> AXUIElement? {
+        elements[ref]
+    }
+
+    @discardableResult
+    func store(_ element: AXUIElement) -> String {
+        counter += 1
+        let ref = "e\(counter)"
+        elements[ref] = element
+        return ref
+    }
+}
+
+private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+        return nil
+    }
+    return value
+}
+
+private func attributeString(_ element: AXUIElement, _ name: String) -> String? {
+    guard let value = attribute(element, name) else { return nil }
+    if let text = value as? String { return text }
+    if let number = value as? NSNumber { return number.stringValue }
+    return nil
+}
+
+private func childElements(_ element: AXUIElement) -> [AXUIElement] {
+    guard let value = attribute(element, kAXChildrenAttribute) else { return [] }
+    return value as? [AXUIElement] ?? []
+}
+
+private func windowElements(_ pid: pid_t) -> [AXUIElement] {
+    let app = AXUIElementCreateApplication(pid)
+    guard let value = attribute(app, kAXWindowsAttribute) else { return [] }
+    return value as? [AXUIElement] ?? []
+}
+
+private func walk(
+    _ element: AXUIElement,
+    store: AXStore,
+    depth: Int,
+    maxDepth: Int,
+    maxNodes: Int,
+    nodes: inout [[String: Any]]
+) -> String? {
+    guard nodes.count < maxNodes else { return nil }
+    let ref = store.store(element)
+
+    var node: [String: Any] = [
+        "ref": ref,
+        "role": attributeString(element, kAXRoleAttribute) ?? "unknown",
+    ]
+    if let title = attributeString(element, kAXTitleAttribute) { node["title"] = String(title.prefix(200)) }
+    if let description = attributeString(element, kAXDescriptionAttribute) { node["description"] = String(description.prefix(200)) }
+    if let value = attributeString(element, kAXValueAttribute) { node["value"] = String(value.prefix(200)) }
+    // Safety gate inputs: subrole (password fields), disabled controls, the selected sidebar row.
+    if let subrole = attributeString(element, kAXSubroleAttribute) { node["subrole"] = subrole }
+    if let enabled = attribute(element, kAXEnabledAttribute) as? Bool, !enabled { node["enabled"] = false }
+    if let selected = attribute(element, kAXSelectedAttribute) as? Bool, selected { node["selected"] = true }
+
+    if depth < maxDepth, nodes.count < maxNodes {
+        var children: [String] = []
+        for child in childElements(element) {
+            if nodes.count >= maxNodes { break }
+            if let childRef = walk(child, store: store, depth: depth + 1, maxDepth: maxDepth, maxNodes: maxNodes, nodes: &nodes) {
+                children.append(childRef)
+            }
+        }
+        node["children"] = children
+    }
+
+    nodes.append(node)
+    return ref
+}
+
+func runningApps() -> [[String: Any]] {
+    NSWorkspace.shared.runningApplications
+        .filter { $0.activationPolicy == .regular }
+        .compactMap { app in
+            let version = app.bundleURL
+                .flatMap { Bundle(url: $0) }
+                .flatMap { $0.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String }
+            return [
+                "name": app.localizedName ?? "",
+                "pid": app.processIdentifier,
+                "bundleId": app.bundleIdentifier ?? "",
+                "version": version ?? "",
+            ]
+        }
+        .sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+}
+
+func appState(
+    pid: pid_t,
+    store: AXStore,
+    maxDepth: Int,
+    maxNodes: Int
+) throws -> AXNodeRefs {
+    guard AXIsProcessTrusted() else {
+        throw CUError.permission("Accessibility permission is not granted to this process.")
+    }
+    store.reset()
+    var nodes: [[String: Any]] = []
+    let roots = windowElements(pid).compactMap {
+        walk($0, store: store, depth: 0, maxDepth: maxDepth, maxNodes: maxNodes, nodes: &nodes)
+    }
+    return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots)
+}
+
+func performAXAction(store: AXStore, stateID: String?, ref: String, action: String, value: String?) throws {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+
+    switch action {
+    case "press":
+        guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
+            throw CUError.failed("AX press failed on \(ref).")
+        }
+    case "set_value":
+        guard let value else {
+            throw CUError.badRequest("set_value requires a `value` string.")
+        }
+        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef) == .success else {
+            throw CUError.failed("AX set_value failed on \(ref).")
+        }
+    case "confirm":
+        guard AXUIElementPerformAction(element, kAXConfirmAction as CFString) == .success else {
+            throw CUError.failed("AX confirm failed on \(ref).")
+        }
+    default:
+        throw CUError.badRequest("Unknown AX action \(action). Use press, set_value, or confirm.")
+    }
+}
+
+/// Resolve an element ref to its global frame. Element refs come from
+/// get_app_state and are bound to that state's stateId.
+func elementFrameByRef(store: AXStore, stateID: String?, ref: String) throws -> [String: Any] {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+    var positionValue: CFTypeRef?
+    var sizeValue: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
+          positionValue != nil, sizeValue != nil else {
+        throw CUError.notFound("Element \(ref) has no position/size attributes.")
+    }
+    let position = positionValue as! AXValue
+    let size = sizeValue as! AXValue
+    var point = CGPoint.zero
+    var dimensions = CGSize.zero
+    guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &dimensions) else {
+        throw CUError.failed("Could not read element \(ref) frame.")
+    }
+    return [
+        "ref": ref,
+        "x": point.x,
+        "y": point.y,
+        "width": dimensions.width,
+        "height": dimensions.height,
+        "centerX": point.x + dimensions.width / 2,
+        "centerY": point.y + dimensions.height / 2,
+    ]
+}
+
+/// Click an AX element by ref using its real frame. Bridges semantic
+/// targeting and pointer input for controls that ignore AXPress.
+func clickRef(
+    store: AXStore,
+    stateID: String?,
+    ref: String,
+    button: String,
+    count: Int,
+    modifiers: [String],
+    targetPID: pid_t?
+) throws -> [String: Any] {
+    let frame = try elementFrameByRef(store: store, stateID: stateID, ref: ref)
+    let center = CGPoint(
+        x: frame["centerX"] as? Double ?? 0,
+        y: frame["centerY"] as? Double ?? 0
+    )
+    try click(at: center, button: button, count: count, modifiers: modifiers, targetPID: targetPID)
+    return ["clicked": true, "ref": ref, "x": center.x, "y": center.y]
+}
+
+/// Read the AX element under a screenshot coordinate before clicking.
+/// This is the verification half of two-phase targeting: the model can
+/// confirm what it is about to click instead of trusting its pixel guess.
+func elementAtPoint(frame: Frame, x: Double, y: Double) throws -> [String: Any] {
+    let location = try point(for: frame, x: x, y: y)
+    let system = AXUIElementCreateSystemWide()
+    var element: AXUIElement?
+    let status = AXUIElementCopyElementAtPosition(
+        system,
+        Float(location.x),
+        Float(location.y),
+        &element
+    )
+    guard status == .success, let found = element else {
+        return ["found": false, "x": location.x, "y": location.y]
+    }
+    var info = gateInfo(found)
+    info["found"] = true
+    info["x"] = location.x
+    info["y"] = location.y
+    return info
+}
+
+/// Roles of an element's parents, nearest first. The gate uses them to tell web pages and
+/// documents (untrusted) from the app's own controls (trusted).
+func ancestorRoles(_ element: AXUIElement, limit: Int = 40) -> [String] {
+    var roles: [String] = []
+    var current = element
+    while roles.count < limit, let parent = attribute(current, kAXParentAttribute) {
+        let up = parent as! AXUIElement
+        let role = attributeString(up, kAXRoleAttribute) ?? "unknown"
+        roles.append(role)
+        if role == "AXApplication" { break }
+        current = up
+    }
+    return roles
+}
+
+/// What the safety gate needs to know about one element. Never the value of a secure field.
+func gateInfo(_ element: AXUIElement) -> [String: Any] {
+    let subrole = attributeString(element, kAXSubroleAttribute) ?? ""
+    var info: [String: Any] = [
+        "role": attributeString(element, kAXRoleAttribute) ?? "unknown",
+        "subrole": subrole,
+        "title": attributeString(element, kAXTitleAttribute) ?? "",
+        "description": attributeString(element, kAXDescriptionAttribute) ?? "",
+        "placeholder": attributeString(element, kAXPlaceholderValueAttribute) ?? "",
+        "enabled": (attribute(element, kAXEnabledAttribute) as? Bool) ?? true,
+        "ancestors": ancestorRoles(element),
+    ]
+    info["value"] = subrole == "AXSecureTextField" ? "" : String((attributeString(element, kAXValueAttribute) ?? "").prefix(200))
+    var pid: pid_t = 0
+    if AXUIElementGetPid(element, &pid) == .success { info["pid"] = Int(pid) }
+    // What Return would press: the default button of the element's window.
+    if let window = attribute(element, kAXWindowAttribute),
+       let button = attribute(window as! AXUIElement, kAXDefaultButtonAttribute) {
+        let defaultButton = button as! AXUIElement
+        info["defaultButton"] = attributeString(defaultButton, kAXTitleAttribute)
+            ?? attributeString(defaultButton, kAXDescriptionAttribute) ?? ""
+    }
+    return info
+}
+
+/// Menu facts for the gate: whether the app has Undo (and whether it is enabled now), and which
+/// menu item a keyboard shortcut would trigger. Reads the menu bar through Accessibility.
+func menuInfo(pid: pid_t, key: String?, modifiers: [String]) -> [String: Any] {
+    let app = AXUIElementCreateApplication(pid)
+    guard let bar = attribute(app, kAXMenuBarAttribute) else { return ["menuBar": false] }
+    // AX modifier mask: Command is implied unless bit 3 is set; shift 1, option 2, control 4.
+    var wanted = 0
+    let mods = Set(modifiers.map { $0.lowercased() })
+    if mods.contains("shift") { wanted |= 1 }
+    if mods.contains("option") || mods.contains("alt") { wanted |= 2 }
+    if mods.contains("control") || mods.contains("ctrl") { wanted |= 4 }
+    if !mods.contains("cmd") && !mods.contains("command") { wanted |= 8 }
+    let wantedKey = key?.uppercased()
+    // Named keys appear in menus as virtual key codes, not characters.
+    let virtualKeys: [String: Int] = ["DELETE": 51, "BACKSPACE": 51, "FORWARDDELETE": 117, "RETURN": 36, "ENTER": 76, "ESCAPE": 53, "TAB": 48, "SPACE": 49]
+    let wantedVirtual = wantedKey.flatMap { virtualKeys[$0] }
+    var undo: [String: Any]? = nil
+    var match: [String: Any]? = nil
+    func visit(_ element: AXUIElement, depth: Int) {
+        guard depth < 4, match == nil || undo == nil else { return }
+        for child in childElements(element) {
+            let role = attributeString(child, kAXRoleAttribute) ?? ""
+            if role == "AXMenuItem" {
+                let title = attributeString(child, kAXTitleAttribute) ?? ""
+                let char = attributeString(child, kAXMenuItemCmdCharAttribute)?.uppercased() ?? ""
+                let mask = (attribute(child, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? 0
+                let enabled = (attribute(child, kAXEnabledAttribute) as? Bool) ?? true
+                if undo == nil, char == "Z", mask == 0 || title.lowercased().hasPrefix("undo") {
+                    undo = ["title": title, "enabled": enabled]
+                }
+                let virtual = (attribute(child, kAXMenuItemCmdVirtualKeyAttribute) as? NSNumber)?.intValue
+                let sameKey = wantedVirtual != nil ? (virtual == wantedVirtual && char.isEmpty || char == wantedKey) : char == wantedKey
+                if match == nil, let wantedKey, !wantedKey.isEmpty, sameKey, mask == wanted {
+                    match = ["title": title, "enabled": enabled]
+                }
+            }
+            visit(child, depth: depth + 1)
+        }
+    }
+    visit(bar as! AXUIElement, depth: 0)
+    var result: [String: Any] = ["menuBar": true, "hasUndo": undo != nil]
+    if let undo { result["undo"] = undo }
+    if let match { result["keyItem"] = match }
+    return result
+}
+
+/// Title of an app's focused (or main) window, read through Accessibility, not the
+/// window server, so it works without Screen Recording. nil when it cannot be read.
+func axWindowTitle(_ pid: pid_t) -> String? {
+    guard AXIsProcessTrusted() else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, attribute as CFString, &value) == .success, let window = value {
+            return attributeString(window as! AXUIElement, kAXTitleAttribute)
+        }
+    }
+    return nil
+}
+
+func focusedElementInfo() -> [String: Any] {
+    let system = AXUIElementCreateSystemWide()
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value)
+    guard status == .success else {
+        return ["focused": false]
+    }
+    var info = gateInfo(value as! AXUIElement)
+    info["focused"] = true
+    return info
+}

@@ -1,0 +1,368 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+// Before anything else: run as our own responsible process (see SelfResponsible.swift).
+relaunchAsOwnResponsibleProcess()
+
+let axStore = AXStore()
+let frameStore = FrameStore()
+
+/// Methods that post input. All are refused after the user presses Esc.
+let inputMethods: Set<String> = ["click", "click_ref", "drag", "type_text", "press_key", "scroll", "ax_action"]
+
+func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
+    if inputMethods.contains(method) {
+        try StopMonitor.shared.ensureNotStopped()
+        // Without Accessibility, macOS silently drops posted events: refuse instead of reporting "ok".
+        guard AXIsProcessTrusted() else {
+            throw CUError.permission(
+                "Accessibility is not granted, so macOS would silently drop this input. "
+                + "Stop and tell the user to run /computer-use check, which walks them through turning on "
+                + "\"\((permissionHolder() as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: ""))\". "
+                + "Never open or change these settings yourself.")
+        }
+    }
+    switch method {
+    case "permissions":
+        // Without the permission macOS still returns an image (wallpaper and menu bar only),
+        // so a non-nil capture proves nothing on its own: it must also be granted.
+        let granted = CGPreflightScreenCaptureAccess()
+        // Capture only when granted: a capture attempt without permission shows macOS's prompt.
+        let probe = granted && CGDisplayCreateImage(CGMainDisplayID()) != nil
+        return [
+            "axTrusted": AXIsProcessTrusted(),
+            "screenRecordingAvailable": granted && probe,
+            // What macOS reports as granted. Granted but not available means macOS is blocking
+            // the capture anyway (e.g. waiting for the user to re-confirm), not a missing grant.
+            "screenRecordingGranted": granted,
+            "escStopAvailable": StopMonitor.shared.available,
+            "permissionHolder": permissionHolder(),
+        ]
+
+    case "request_permission":
+        // Asks macOS to list the responsible app under this permission (switch off) and show
+        // the system's own prompt. It never grants anything: only the user can switch it on.
+        switch stringParam(params, "kind") ?? "" {
+        case "accessibility":
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            return ["kind": "accessibility", "granted": AXIsProcessTrustedWithOptions(options)]
+        case "screen_recording":
+            return ["kind": "screen_recording", "granted": CGRequestScreenCaptureAccess()]
+        default:
+            throw CUError.badRequest("request_permission requires kind: accessibility | screen_recording.")
+        }
+
+    case "stop_status":
+        return StopMonitor.shared.status
+
+    case "set_stop_armed":
+        StopMonitor.shared.setArmed(boolParam(params, "armed"))
+        return StopMonitor.shared.status
+
+    case "resume":
+        StopMonitor.shared.resume()
+        return StopMonitor.shared.status
+
+    case "host_app":
+        return hostAppInfo()
+
+    case "hide_apps":
+        return hideApps((params["pids"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? [])
+
+    case "unhide_apps":
+        return unhideApps((params["pids"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? [])
+
+    case "list_apps":
+        return ["apps": runningApps()]
+
+    case "window_title":
+        guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
+            throw CUError.badRequest("window_title requires `pid`.")
+        }
+        return ["title": axWindowTitle(pid) ?? NSNull()]
+
+    case "focused_element":
+        return focusedElementInfo()
+
+    case "menu_info":
+        guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
+            throw CUError.badRequest("menu_info requires `pid`.")
+        }
+        return menuInfo(pid: pid, key: stringParam(params, "key"), modifiers: stringArrayParam(params, "modifiers"))
+
+    case "frontmost_app":
+        return frontmostApp()
+
+    case "list_displays":
+        return ["displays": listDisplays()]
+
+    case "list_windows":
+        return ["windows": windowListJSON()]
+
+    case "capture_window":
+        guard let windowID = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }) else {
+            throw CUError.badRequest("capture_window requires an integer `windowId`.")
+        }
+        let frame = try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+        return ["screenshot": frame.png, "frame": frame.metadata]
+
+    case "launch_app":
+        guard let identifier = stringParam(params, "identifier") else {
+            throw CUError.badRequest("launch_app requires `identifier`.")
+        }
+        return try launchApp(identifier)
+
+    case "activate_app":
+        guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
+            throw CUError.badRequest("activate_app requires `pid`.")
+        }
+        return activateApp(pid: pid)
+
+    case "prune_frames":
+        return ["removed": frameStore.prune(keepRecent: intParam(params, "keepRecent") ?? 3)]
+
+    case "record_start":
+        return try recorder.start(
+            directory: stringParam(params, "directory") ?? "/tmp/computer-use-frames",
+            fps: intParam(params, "fps") ?? 10
+        )
+
+    case "record_stop":
+        return recorder.stop()
+
+    case "record_status":
+        return recorder.status()
+
+    case "record_render":
+        return try recorder.render(output: stringParam(params, "output") ?? "/tmp/computer-use-session.mp4")
+
+    case "get_app_state":
+        guard let pid = intParam(params, "pid") else {
+            throw CUError.badRequest("get_app_state requires an integer `pid`.")
+        }
+        // scratch: a read for the safety gate that must not invalidate the agent's refs.
+        let state = try appState(
+            pid: pid_t(pid),
+            store: boolParam(params, "scratch") ? AXStore() : axStore,
+            maxDepth: intParam(params, "maxDepth") ?? 6,
+            maxNodes: intParam(params, "maxNodes") ?? 300
+        )
+        var result: [String: Any] = [
+            "stateId": state.stateID,
+            "nodes": state.nodes,
+            "roots": state.roots,
+        ]
+        if boolParam(params, "includeScreenshot") {
+            let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
+            let frame = try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+            result["screenshot"] = frame.png
+            result["frame"] = frame.metadata
+        }
+        return result
+
+    case "element_frame":
+        guard let ref = stringParam(params, "ref") else {
+            throw CUError.badRequest("element_frame requires `ref`.")
+        }
+        return try elementFrameByRef(store: axStore, stateID: stringParam(params, "stateId"), ref: ref)
+
+    case "click_ref":
+        guard let ref = stringParam(params, "ref") else {
+            throw CUError.badRequest("click_ref requires `ref`.")
+        }
+        return try clickRef(
+            store: axStore,
+            stateID: stringParam(params, "stateId"),
+            ref: ref,
+            button: stringParam(params, "button") ?? "left",
+            count: intParam(params, "count") ?? 1,
+            modifiers: stringArrayParam(params, "modifiers"),
+            targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) })
+        )
+
+    case "ax_action":
+        guard let ref = stringParam(params, "ref"), let action = stringParam(params, "action") else {
+            throw CUError.badRequest("ax_action requires `ref` and `action`.")
+        }
+        try performAXAction(
+            store: axStore,
+            stateID: stringParam(params, "stateId"),
+            ref: ref,
+            action: action,
+            value: stringParam(params, "value")
+        )
+        return ["ok": true, "ref": ref, "action": action]
+
+    case "capture_display":
+        let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
+        let frame = try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+        return ["screenshot": frame.png, "frame": frame.metadata]
+
+    case "zoom":
+        guard let frameId = stringParam(params, "frameId"),
+              let x = doubleParam(params, "x"), let y = doubleParam(params, "y"),
+              let width = doubleParam(params, "width"), let height = doubleParam(params, "height"),
+              let frame = frameStore.get(frameId) else {
+            throw CUError.badRequest("zoom requires `frameId`, `x`, `y`, `width`, `height`.")
+        }
+        let zoomed = try zoomFrame(
+            frame: frame, x: x, y: y, width: width, height: height,
+            maxDimension: intParam(params, "maxDimension"), store: frameStore
+        )
+        return ["screenshot": zoomed.png, "frame": zoomed.metadata]
+
+    case "grid":
+        guard let frameId = stringParam(params, "frameId"), let frame = frameStore.get(frameId) else {
+            throw CUError.notFound("Unknown frame. Capture a new screenshot first.")
+        }
+        let gridded = try gridFrame(
+            frame: frame,
+            rows: intParam(params, "rows") ?? 6,
+            columns: intParam(params, "columns") ?? 6,
+            store: frameStore
+        )
+        return ["screenshot": gridded.png, "frame": gridded.metadata]
+
+    case "ocr":
+        guard let frameId = stringParam(params, "frameId"), let frame = frameStore.get(frameId) else {
+            throw CUError.notFound("Unknown frame. Capture a new screenshot first.")
+        }
+        let results = try recognizeText(in: frame)
+        return [
+            "text": results.map(\.text),
+            "boxes": results.map { ["text": $0.text, "x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height, "confidence": $0.confidence] },
+            "frameId": frameId,
+        ]
+
+    case "find_text":
+        guard let frameId = stringParam(params, "frameId"), let frame = frameStore.get(frameId),
+              let query = stringParam(params, "query") else {
+            throw CUError.notFound("find_text requires a live `frameId` and a `query`.")
+        }
+        return [
+            "matches": try findText(
+                in: frame,
+                query: query,
+                exact: boolParam(params, "exact"),
+                maxResults: intParam(params, "maxResults") ?? 5
+            )
+        ]
+
+    case "element_at_point":
+        guard let frameId = stringParam(params, "frameId"), let frame = frameStore.get(frameId),
+              let x = doubleParam(params, "x"), let y = doubleParam(params, "y") else {
+            throw CUError.badRequest("element_at_point requires `frameId`, `x`, `y`.")
+        }
+        return try elementAtPoint(frame: frame, x: x, y: y)
+
+    case "clipboard_read":
+        return clipboardRead()
+
+    case "clipboard_write":
+        guard let text = stringParam(params, "text") else {
+            throw CUError.badRequest("clipboard_write requires `text`.")
+        }
+        return clipboardWrite(text)
+
+    case "click":
+        guard let frameId = stringParam(params, "frameId"),
+              let x = doubleParam(params, "x"),
+              let y = doubleParam(params, "y") else {
+            throw CUError.badRequest("click requires `frameId`, `x`, and `y`.")
+        }
+        guard let frame = frameStore.get(frameId) else {
+            throw CUError.notFound("Unknown or expired frame \(frameId). Capture a new screenshot first.")
+        }
+        let point = try point(for: frame, x: x, y: y)
+        try click(
+            at: point,
+            button: stringParam(params, "button") ?? "left",
+            count: intParam(params, "count") ?? 1,
+            modifiers: stringArrayParam(params, "modifiers"),
+            targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) })
+        )
+        return ["ok": true, "frameId": frameId, "x": point.x, "y": point.y]
+
+    case "drag":
+        guard let frameId = stringParam(params, "frameId"),
+              let x1 = doubleParam(params, "x1"), let y1 = doubleParam(params, "y1"),
+              let x2 = doubleParam(params, "x2"), let y2 = doubleParam(params, "y2") else {
+            throw CUError.badRequest("drag requires `frameId`, `x1`, `y1`, `x2`, `y2`.")
+        }
+        guard let frame = frameStore.get(frameId) else {
+            throw CUError.notFound("Unknown or expired frame \(frameId).")
+        }
+        drag(
+            from: try point(for: frame, x: x1, y: y1),
+            to: try point(for: frame, x: x2, y: y2),
+            targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) })
+        )
+        try StopMonitor.shared.ensureNotStopped() // report a drag cut short by Esc
+        return ["ok": true]
+
+    case "type_text":
+        guard let text = stringParam(params, "text") else {
+            throw CUError.badRequest("type_text requires a `text` string.")
+        }
+        typeText(text, targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }))
+        return ["ok": true, "length": text.count]
+
+    case "press_key":
+        guard let combo = stringParam(params, "key") else {
+            throw CUError.badRequest("press_key requires a `key` string, e.g. cmd+s.")
+        }
+        try pressKey(combo, targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }))
+        return ["ok": true, "key": combo]
+
+    case "scroll":
+        guard let delta = intParam(params, "delta") else {
+            throw CUError.badRequest("scroll requires an integer `delta`.")
+        }
+        scroll(delta: Int32(delta), targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }))
+        return ["ok": true, "delta": delta]
+
+    case "cursor_position":
+        return cursorPosition()
+
+    default:
+        throw CUError.badRequest("Unknown method `\(method)`.")
+    }
+}
+
+// Start the Esc watcher early so `permissions` can report whether it works. It consumes nothing
+// until the core arms it for an approved session. Only with Accessibility: without it, creating
+// the keyboard tap makes macOS show its Accessibility prompt again on every helper start (the
+// setup checks every 2 s, so the prompt kept coming back, even after Deny). Arming starts it later.
+if AXIsProcessTrusted() { StopMonitor.shared.start() }
+
+// Line-delimited JSON over stdio. The TypeScript server owns the MCP
+// protocol; this helper only knows about the native machine.
+while let line = readLine(strippingNewline: true) {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { continue }
+    // The main thread blocks in readLine, so AppKit never processes its notifications:
+    // NSWorkspace's running-app list and frontmost app would stay frozen at the first call.
+    // Drain pending updates before every request so the gate sees the real apps.
+    for _ in 0..<50 {
+        if CFRunLoopRunInMode(.defaultMode, 0, true) != .handledSource { break }
+    }
+
+    var id = -1
+    do {
+        guard let data = trimmed.data(using: .utf8),
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let requestID = object["id"] as? Int,
+              let method = object["method"] as? String else {
+            throw CUError.badRequest("Expected {\"id\": Int, \"method\": String, \"params\": Object}.")
+        }
+        id = requestID
+        let params = object["params"] as? [String: Any] ?? [:]
+        emit(.ok(id, try handle(method, params)))
+    } catch let error as CUError {
+        emit(.err(id, error))
+    } catch {
+        emit(.err(id, .failed(error.localizedDescription)))
+    }
+}
