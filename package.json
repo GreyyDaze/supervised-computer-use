@@ -1,0 +1,53 @@
+{
+  "name": "supervised-computer-use",
+  "version": "0.1.0",
+  "description": "Supervised computer use for coding agents on macOS: you approve each app, every action is audited, Esc stops it. MCP server plus ready setups for OpenCode, free-pi and Freebuff.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/plugin/index.js",
+  "bin": {
+    "supervised-computer-use": "./dist/cli.js"
+  },
+  "exports": {
+    ".": "./dist/plugin/index.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/native/.build",
+    "!src/tui",
+    "!src/adapters/*/install.mjs",
+    "!src/providers/README.md",
+    "docs/safety.md",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build:native": "cd src/native && swift build -c release",
+    "doctor": "node src/core/doctor.ts",
+    "policy": "node src/policy/server.ts",
+    "policy:approve": "node src/policy/cli.ts",
+    "freepi:install": "node src/cli.ts install freepi",
+    "freebuff:install": "node src/cli.ts install freebuff",
+    "sign": "bash scripts/sign-and-notarize.sh",
+    "verify:signature": "codesign -dv --verbose=4 src/native/.build/release/SupervisedComputerUse"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.0.0"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.4.2"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.2",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

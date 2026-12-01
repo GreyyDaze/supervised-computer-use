@@ -1,0 +1,14 @@
+node_modules/
+src/native/.build/
+*.log
+.DS_Store
+
+# compiled output for npm (npm run build)
+dist/
+
+# local eval runs and the demo-recording script (not published)
+eval/runs/
+eval/stage.sh
+
+# internal docs and notes (kept locally, not published)
+local-docs/
