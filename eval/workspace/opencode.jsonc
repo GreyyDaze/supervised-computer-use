@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Fixed model for every evaluation run (free OpenCode model).
+  "model": "opencode/hy4-flash-free",
+  // The plugin is loaded by discovery from .opencode/plugins/computer-use/index.ts.
+  // Computer tools stay denied until computer_ctl_request_access approves an app.
+  // Shell and file tools are denied so a task cannot be solved without the GUI.
+  "permissions": [
+    { "action": "computer_core_*", "resource": "*", "effect": "deny" },
+    // OpenCode 2.x action names: "shell" (not "bash"); "edit" also covers write and patch.
+    { "action": "shell", "resource": "*", "effect": "deny" },
+    { "action": "edit", "resource": "*", "effect": "deny" }
+  ]
+}
