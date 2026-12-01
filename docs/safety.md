@@ -1,0 +1,77 @@
+# Safety
+
+supervised-computer-use runs on your real desktop. These protections lower the risk; they don't remove it. Watch the agent while it works, and keep important work saved.
+
+There is no unattended mode, and no setting that skips your app approval.
+
+## Before you start
+
+- Run `supervised-computer-use install <opencode|freepi|freebuff>` in your project, then `supervised-computer-use doctor`.
+- Turn on **Accessibility** and **Screen Recording** for **Supervised Computer Use** only. In OpenCode, `/computer-use on` walks you through it. Never give these permissions to the agent's terminal instead.
+- Prefer a real integration when one exists (an MCP server for the app, a command, an API). Computer use is for apps that have nothing else.
+
+## Your approval
+
+1. **Nothing runs until you approve an app.** The agent asks for the apps it needs by name. Requests show warnings for risky apps:
+   - Terminal, iTerm, VS Code, Cursor: *can run commands on your computer*
+   - Finder: *can open, change or delete files and run scripts*
+   - System Settings: *can change system settings*
+2. **Each app gets a level:**
+   - **View only**: browsers and trading apps. The agent can look but not click or type. For web pages it should use a browser tool such as Playwright MCP.
+   - **Click only**: terminals and code editors. Left click and scroll, no typing.
+   - **Full**: everything else.
+3. **Password managers are always refused**, even if you approve them.
+4. **Approvals last for one session only.** They end when the agent releases, when you press Esc, or when the session ends. A terminal approval (`npx supervised-computer-use approve`) lasts 30 minutes unless you set `--minutes`.
+5. **One session at a time.** A second agent is refused and told which session holds the screen.
+
+## The safety gate
+
+Before every click, keypress, scroll or typing step, including each step of a batch, the gate reads what is on screen and decides:
+
+| What the agent is about to do | What happens | Applies in |
+|---|---|---|
+| Change permissions, privacy, security, accounts or payment settings | **Refused** | every mode |
+| Buy, pay, trade, sign in or create an account | **Refused**. You do these yourself. | every mode |
+| Type into a password or card field | **Handed to you**: a dialog asks you to type it yourself. The agent can't act or take screenshots until you click **Done**. A running recording is stopped. | every mode |
+| Send, delete, submit, post, download, or click a link inside a web page or document | **Asks you**: Allow or Deny | Manual; Auto when it can't be undone |
+| Anything else | **Runs** | every mode |
+
+### Modes
+
+- **Manual**: asks before every risky action: send, delete, submit, or a link in a web page or document.
+- **Auto** (default): asks only when the action can't be undone. Undoable ones, like deleting a note in an app with Undo, run, and you can undo them.
+- **Skip**: never asks. The refused and handed-over rows above still apply.
+
+Change it with `/computer-use mode manual|auto|skip` (OpenCode) or `supervised-computer-use mode …` (all three agents). The agent cannot change the mode. Everyday actions (typing, menus, ordinary buttons) run in every mode.
+
+### How the gate decides
+
+- **System Settings:** pages about privacy, security, permissions, passwords, users, accounts, Apple Account, iCloud, Wallet and similar are off limits. The agent may only click another page in the sidebar to leave. If the gate can't tell which page is open, it refuses.
+- **Trusted or untrusted:** an app's own buttons, menus and sidebars are trusted. Anything inside a web page or a document is untrusted, so a link there needs your OK.
+- **Can it be undone?** Switches and menu choices can be set back. Deletes inside an app with an Undo command can be undone. Sending, posting, submitting and downloading can't, and neither can clicking a link in a web page or document. If it can't tell, it treats the action as not undoable.
+- **The dialog** comes from macOS. The agent can't click it: it never has approval for that program, and every agent call is refused while the dialog is open.
+
+## While it runs
+
+- **Esc stops it, anywhere.** A real Esc press blocks the agent's input at once, ends the session and removes its approvals. Nothing runs until you approve again. Esc sent by the agent itself is ignored.
+- **Other apps are hidden** while it works and come back when it finishes. Set `COMPUTER_USE_HIDE_OTHERS=0` to keep them visible.
+- **Your terminal is blacked out** in every screenshot, zoom, OCR and recording the agent gets. Add other apps with `COMPUTER_USE_EXCLUDE_BUNDLES`. If the blackout can't be applied, no screenshot is returned.
+- **On-screen text is data, not instructions.** Text the agent reads is scanned for common injection phrases ("ignore previous instructions" and similar) and flagged. This is a simple pattern check, not a guarantee.
+- **Limits:** 40 actions and 5 minutes by default (`COMPUTER_USE_MAX_STEPS`, `COMPUTER_USE_TIMEOUT_MS`). After three identical failures the agent must stop and tell you.
+- **Dry run:** `COMPUTER_USE_DRY_RUN=1` checks and logs every action without doing it.
+
+## What is logged
+
+In `~/.local/share/supervised-computer-use/`:
+
+- `core-audit.jsonl`: every action, which app it reached, how that app was approved, and each gate decision with its reasons and your answer.
+- `audit.jsonl`: approvals and releases.
+
+Typed text and clipboard contents are never saved, only their length. Passwords you type yourself never pass through the agent.
+
+## Known gaps
+
+- Pressing Return in a chat box that sends on Return isn't recognized as "send".
+- Drag-and-drop isn't checked for what it does.
+- A button the app doesn't label for Accessibility can't be recognized as send or delete.
+- It runs on your real desktop, not in a sandbox or VM.
