@@ -35,6 +35,7 @@ test("press: real press for buttons, a click for elements without a press action
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        COMPUTER_USE_TOOLS: "full",
         FAKE_HELPER_LOG: log,
       },
     }),

@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { activeSessionGrants, taskFor, taskStartedAt } from "../policy/index.ts"
+import { activeSessionGrants, taskFor, taskStartedAt, targetsFor } from "../policy/index.ts"
 import { maskSecrets } from "./shield.ts"
 import { POLICY_DATA_DIR } from "../policy/paths.ts"
 import { PERMISSION_WORDS } from "./gate.ts"
@@ -96,6 +96,8 @@ export interface Policy {
   task?: string
   /** When that task began. A new value starts a new step and time budget. */
   taskAt?: string
+  /** Items the task explicitly named. Never inferred from the task sentence. */
+  targets?: string[]
 }
 
 /** Reads the shared policy store. Only the session holding a live lock counts;
@@ -124,7 +126,15 @@ export function loadPolicy(): Policy {
   } catch {
     task = undefined
   }
-  return { dryRun: process.env.COMPUTER_USE_DRY_RUN === "1", sessionID, lockAcquiredAt, grants, task, taskAt }
+  return {
+    dryRun: process.env.COMPUTER_USE_DRY_RUN === "1",
+    sessionID,
+    lockAcquiredAt,
+    grants,
+    task,
+    taskAt,
+    targets: targetsFor(sessionID),
+  }
 }
 
 /** One approved session instance. A re-approval with the same session id is a new instance. */
@@ -266,7 +276,7 @@ export function decide(
     if (!grant) {
       return deny(
         "app_not_approved",
-        `"${target.name}" is not approved for this session. Request access for that app before sending input.`,
+        `"${target.name}" is not approved for this session. Call computer_ctl_request_access with apps: ["${target.name}"] first; the user approves it, then retry.`,
       )
     }
     if (APP_METHODS.has(method)) continue

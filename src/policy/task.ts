@@ -10,7 +10,7 @@ const TASK_FILE = path.join(POLICY_DATA_DIR, "tasks.json")
 
 /** `at` changes when the user starts something new: a new message, a new approval with a task,
  *  or a reset command. A new `at` means a new step and time budget (src/core/index.ts). */
-type Tasks = Record<string, { task: string; at: string; turn?: string }>
+type Tasks = Record<string, { task: string; at: string; turn?: string; targets?: string[] }>
 
 function load(): Tasks {
   try {
@@ -28,15 +28,51 @@ function save(tasks: Tasks): void {
 
 /** Record the user's request. `turn` names the user's message (its id); a new message with the
  *  same words is still a new turn. Without `turn`, every call is the user's own new action. */
-export function setTask(sessionID: string, task: string, turn?: string): void {
+export function setTask(sessionID: string, task: string, turn?: string, targets: string[] = []): void {
   const clean = maskSecrets(task.trim()).slice(-400)
+  const cleanTargets = targets
+    .map((value) => maskSecrets(String(value).trim()).toLowerCase())
+    .filter((value) => value.length > 0 && value.length <= 120)
+    .slice(0, 10)
   if (!sessionID || !clean) return
   const tasks = load()
   const current = tasks[sessionID]
-  if (turn !== undefined && current?.task === clean && current.turn === turn) return
+  if (
+    turn !== undefined &&
+    current?.task === clean &&
+    current.turn === turn &&
+    JSON.stringify(current.targets ?? []) === JSON.stringify(cleanTargets)
+  )
+    return
   // Keep the file small: the latest 20 sessions.
   const entries = Object.entries(tasks).filter(([id]) => id !== sessionID).slice(-19)
-  save(Object.fromEntries([...entries, [sessionID, { task: clean, at: stamp(current?.at), ...(turn ? { turn } : {}) }]]))
+  const record: (typeof tasks)[string] = {
+    task: clean,
+    at: stamp(current?.at),
+    ...(turn ? { turn } : {}),
+    ...(cleanTargets.length ? { targets: cleanTargets } : {}),
+  }
+  save(Object.fromEntries([...entries, [sessionID, record]]))
+}
+
+/** Set the named items without touching the task or its budget. */
+export function setTargets(sessionID: string, targets: string[]): void {
+  if (!sessionID) return
+  const cleanTargets = targets
+    .map((value) => maskSecrets(String(value).trim()).toLowerCase())
+    .filter((value) => value.length > 0 && value.length <= 120)
+    .slice(0, 10)
+  const tasks = load()
+  const current = tasks[sessionID]
+  if (!current || JSON.stringify(current.targets ?? []) === JSON.stringify(cleanTargets)) return
+  save({ ...tasks, [sessionID]: { ...current, targets: cleanTargets } })
+}
+
+/** Items the task explicitly names. Empty means no user item may be opened or read. */
+export function targetsFor(sessionID: string | undefined): string[] {
+  if (!sessionID) return []
+  const value = load()[sessionID]?.targets
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
 }
 
 /** The user asked for a new budget, keeping the task. No session id: every session. */

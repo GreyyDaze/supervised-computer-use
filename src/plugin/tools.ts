@@ -78,6 +78,11 @@ export function createTools(ctx: CtxLike, _options: Options): ToolDef[] {
       properties: {
         apps: { type: "array", items: { type: "string" } },
         extras: { type: "array", items: { type: "string" } },
+        targets: {
+          type: "array",
+          items: { type: "string" },
+          description: "Items the user's request names. No targets means no existing item may be opened or read.",
+        },
       },
       required: ["apps"],
       additionalProperties: false,
@@ -85,6 +90,7 @@ export function createTools(ctx: CtxLike, _options: Options): ToolDef[] {
     async execute(input, context) {
       const apps = strings(input.apps)
       const extras = strings(input.extras)
+      const targets = strings(input.targets)
       if (apps.length === 0) {
         return { content: "request_access needs at least one app name in `apps`." }
       }
@@ -130,6 +136,7 @@ export function createTools(ctx: CtxLike, _options: Options): ToolDef[] {
           sessionID: context.sessionID,
           apps,
           extras,
+          targets,
           approvedVia: "opencode_permission_prompt",
         })
       } catch (error) {

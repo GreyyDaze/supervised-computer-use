@@ -108,9 +108,12 @@ export interface Scope {
 const READ_VERBS = /\b(read|summari[sz]e|summary|find|search|look\s+up|extract|quote|what\s+(?:does|do|is|are|was)|tell\s+me|list\s+(?:the|all|my))\b/i
 const OPEN_VERBS = /\b(open|edit|update|change|append|rename|move|delete|remove|go\s+to|show)\b/i
 const CREATE_VERBS = /\b(create|make|new|insert|fill|add|write|type|set|compose|draft|resize|turn|enable|disable)\b/i
-const KIND_NOUNS = "note|notes|document|doc|file|email|e-mail|message|list|reminder|page|event|folder|sheet|spreadsheet|presentation|chat"
 
-export function taskScope(task: string | undefined): Scope {
+/**
+ * Scope comes from the user's explicit target list, never from guessing names out
+ * of the task sentence. No targets means no user item may be opened or read.
+ */
+export function taskScope(task: string | undefined, targets: string[] = []): Scope {
   const words = (task ?? "").trim()
   if (!words) return { kind: "none", targets: [] }
   const kind: ScopeKind = READ_VERBS.test(words)
@@ -120,32 +123,14 @@ export function taskScope(task: string | undefined): Scope {
       : CREATE_VERBS.test(words)
         ? "create"
         : "none"
-  const targets = new Set<string>()
-  const add = (value: string | undefined) => {
-    const clean = value?.trim().replace(/^(?:the|my|a|an)\s+/i, "").replace(/[.,;:!?]+$/, "").toLowerCase()
-    if (clean && clean.length >= 2 && clean.length <= 80) targets.add(clean)
-  }
-  for (const match of words.matchAll(/["“”'‘’]([^"“”‘’']{2,80})["“”'‘’]/g)) add(match[1])
-  for (const match of words.matchAll(/\b(?:named|called|titled)\s+([^,.;:!?\n]{2,60}?)(?=\s+(?:and|in|from|to|with|on)\b|[,.;:!?\n]|$)/gi)) {
-    add(match[1])
-  }
-  const nounBefore = new RegExp(String.raw`\b(?:the|my|a|an)\s+([\w' -]{2,40}?)\s+(?:${KIND_NOUNS})\b`, "gi")
-  for (const match of words.matchAll(nounBefore)) add(match[1])
-  return { kind, targets: [...targets] }
+  return { kind, targets: targets.map((value) => value.toLowerCase()) }
 }
 
-/** Words that say what kind of thing it is, not which one ("the TODO text file" is "TODO.txt"). */
-const KIND_WORDS = new Set(["text", "file", "document", "doc", "note", "image", "picture", "photo", "folder", "list", "email", "message"])
-
+/** A label matches only an explicitly named target. */
 export function mentionsTarget(text: string | undefined, scope: Scope): boolean {
   if (!text) return false
   const lower = text.toLowerCase()
-  return scope.targets.some((target) => {
-    if (lower.includes(target)) return true
-    // Every distinctive word of the target appears in the label: "black svg" matches "black.svg".
-    const words = target.split(/[^a-z0-9]+/).filter((word) => word.length >= 2 && !KIND_WORDS.has(word))
-    return words.length > 0 && words.every((word) => lower.includes(word))
-  })
+  return scope.targets.some((target) => lower.includes(target))
 }
 
 // ---------------------------------------------------------------------------
@@ -353,9 +338,32 @@ function selectedRowNames(nodes: AXNode[]): string[] {
   return names
 }
 
+/** The names of the selected items in item lists (files, notes, emails), one entry per item.
+ *  A key such as Return acts on these, while the focus sits on the list itself. */
+export function selectedItemNames(nodes: AXNode[]): string[][] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const parentOf = parents(nodes)
+  const items: string[][] = []
+  for (const node of nodes) {
+    if (node.selected !== true || NAVIGATION_LISTS.has(node.role) || ITEM_LISTS.has(node.role)) continue
+    if (!rowInItemList(node.ref, byRef, parentOf)) continue
+    const names: string[] = []
+    const collect = (ref: string, depth: number) => {
+      const entry = byRef.get(ref)
+      if (!entry || depth > 4) return
+      for (const value of [entry.title, entry.description, entry.value]) if (typeof value === "string" && value.trim()) names.push(value)
+      for (const child of entry.children ?? []) collect(child, depth + 1)
+    }
+    collect(node.ref, 0)
+    items.push(names)
+  }
+  return items
+}
+
 /** May the model read this element's text? Only for a read task, only on its named item. */
 export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: true } | { ok: false; reason: string } {
-  if (scope.kind !== "read") {
+  // A task that names an item may read that item, whatever its verb ("add the items in the TODO file").
+  if (scope.kind !== "read" && scope.targets.length === 0) {
     return {
       ok: false,
       reason:

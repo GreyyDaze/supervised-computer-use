@@ -44,6 +44,7 @@ test("Esc ends the session, restores hidden apps, and blocks input until re-appr
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        COMPUTER_USE_TOOLS: "full",
         FAKE_HELPER_LOG: helperLog,
       },
     }),
@@ -51,7 +52,15 @@ test("Esc ends the session, restores hidden apps, and blocks input until re-appr
   try {
     policy.grantAccess({ sessionID: "s1", apps: ["TextEdit"], approvedVia: "test_prompt" })
 
-    // 1. First input of the session: resume, arm Esc, hide everything except TextEdit and the host (Terminal).
+    // 0. Without an observation, input is refused: it must never reach an arbitrary frontmost app.
+    const blind = await client.callTool({ name: "computer_type", arguments: { text: "hello" } })
+    assert.equal(blind.isError, true, "no observation means no input target")
+    assert.match(body(blind), /Could not determine which app/)
+
+    // 1. First input after observing the approved app: resume, arm Esc, hide everything
+    // except TextEdit and the host (Terminal).
+    const observed = await client.callTool({ name: "computer_observe", arguments: { appName: "TextEdit" } })
+    assert.notEqual(observed.isError, true, body(observed))
     const typed = await client.callTool({ name: "computer_type", arguments: { text: "hello" } })
     assert.notEqual(typed.isError, true, body(typed))
     const started = calls().map((call) => call.method)

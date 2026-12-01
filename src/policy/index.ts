@@ -1,6 +1,6 @@
 import { appendAudit, readAudit } from "./audit.ts"
 import * as lock from "./lock.ts"
-import { setTask } from "./task.ts"
+import { setTask, setTargets } from "./task.ts"
 import {
   addGrants,
   checkApps,
@@ -14,7 +14,7 @@ import {
 } from "./permissions.ts"
 
 export type { ControlLevel, Grant } from "./permissions.ts"
-export { setTask, startNewBudget, taskFor, taskStartedAt } from "./task.ts"
+export { setTask, setTargets, startNewBudget, taskFor, taskStartedAt, targetsFor } from "./task.ts"
 export type { LockRecord } from "./lock.ts"
 
 export interface AccessRequest {
@@ -25,6 +25,8 @@ export interface AccessRequest {
   approvedVia?: string
   /** The user's request in their own words; decides what text the model may read. */
   task?: string
+  /** Items the task explicitly names. Empty means no user item may be opened or read. */
+  targets?: string[]
 }
 
 /** Who owns the lock. Adapters that live as long as the agent keep the default
@@ -71,7 +73,8 @@ export function grantAccess(request: AccessRequest, owner: LockOwner = {}) {
   const extras = request.extras ?? []
   const { missing, warnings } = checkApps(request.apps, loadGrants(), request.sessionID)
   const approvedVia = request.approvedVia ?? "unspecified"
-  if (request.task) setTask(request.sessionID, request.task)
+  if (request.task) setTask(request.sessionID, request.task, undefined, request.targets ?? [])
+  else if (request.targets) setTargets(request.sessionID, request.targets)
   const grants = makeGrants(missing, extras, request.sessionID, undefined, approvedVia)
   addGrants(grants)
   appendAudit({

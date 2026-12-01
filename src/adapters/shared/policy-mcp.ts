@@ -92,9 +92,13 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           .describe(
             "The user's request, copied word for word. The user sees it when approving; it decides what text you may read.",
           ),
+        targets: z
+          .array(z.string())
+          .default([])
+          .describe("Items the user named. No targets means no existing item may be opened or read."),
       },
     },
-    async ({ apps, extras, sessionID, task }) => {
+    async ({ apps, extras, sessionID, task, targets }) => {
       try {
         const check = checkAccess({ sessionID, apps, extras })
         if (check.lock && check.lock.sessionID !== sessionID) {
@@ -113,7 +117,7 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           const start = await confirmOnTerminal(
             `Already approved: ${apps.join(", ")}.\nNew task: ${task}\nStart it with a new step and time budget?`,
           )
-          if (start) setTask(sessionID, task)
+          if (start) setTask(sessionID, task, undefined, targets)
           return text({
             alreadyGranted: apps,
             newTask: !!start,
@@ -149,7 +153,7 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           return { content: [{ type: "text" as const, text: "Access denied." }], isError: true }
         }
 
-        const granted = grantAccess({ sessionID, apps, extras, task, approvedVia: "terminal_prompt" })
+        const granted = grantAccess({ sessionID, apps, extras, task, targets, approvedVia: "terminal_prompt" })
         return text({ granted: granted.grants, warnings: granted.warnings, lock: granted.lock })
       } catch (error) {
         return failure(error)

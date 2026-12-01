@@ -28,6 +28,7 @@ const transport = new StdioClientTransport({
   cwd: root,
   stderr: "inherit",
   env: {
+    COMPUTER_USE_TOOLS: "full",
     ...getDefaultEnvironment(),
     OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
     OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,

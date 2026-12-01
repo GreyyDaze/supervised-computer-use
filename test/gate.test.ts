@@ -155,6 +155,7 @@ async function withServer(env: Record<string, string>, run: (client: Client) => 
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        COMPUTER_USE_TOOLS: "full",
         OPENCODE_COMPUTER_USE_CONFIRM: fakeConfirm,
         ...env,
       },

@@ -50,7 +50,7 @@ import {
   type AppInfo,
   type Policy,
 } from "./security.ts"
-import { revokeSession } from "../policy/index.ts"
+import { auditDecision, grantAccess, revokeSession } from "../policy/index.ts"
 import {
   HIDDEN,
   maskSecrets,
@@ -58,6 +58,7 @@ import {
   inputAllowed,
   isListItem,
   itemAllowed,
+  selectedItemNames,
   shieldContent,
   shieldMatches,
   shieldOcr,
@@ -70,6 +71,15 @@ import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, ty
 
 const bridge = new NativeBridge()
 const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
+/** A smaller tool set, opt-in with COMPUTER_USE_TOOLS=core. By default every tool is listed:
+ *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
+export const CORE_TOOLS = new Set([
+  "computer_launch_app", "computer_observe", "computer_press", "computer_click_ref", "computer_ax_action",
+  "computer_type", "computer_key", "computer_scroll", "computer_find_text", "computer_click_text",
+  "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
+  "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
+])
+const ALL_TOOLS = process.env.COMPUTER_USE_TOOLS !== "core"
 // One choke point: every tool result passes the secret filter on its way to the model.
 {
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown
@@ -77,11 +87,15 @@ const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
     name: unknown,
     config: unknown,
     handler: (...args: unknown[]) => unknown,
-  ) => register(name, config, async (...args: unknown[]) => shieldContent(await handler(...args)))
+  ) => {
+    if (!ALL_TOOLS && !CORE_TOOLS.has(String(name))) return undefined
+    return register(name, config, async (...args: unknown[]) => shieldContent(await handler(...args)))
+  }
 }
 /** What the user's own request allows the model to read (src/core/shield.ts). */
 function currentScope(): Scope {
-  return taskScope(loadPolicy().task)
+  const policy = loadPolicy()
+  return taskScope(policy.task, policy.targets)
 }
 /** Text the agent typed itself this session: checks against it reveal nothing new. */
 const typedTexts = new Set<string>()
@@ -294,8 +308,16 @@ async function appForIdentifier(identifier: string): Promise<AppInfo> {
 /** Every app a call can reach. The last entry is the one that receives global input. */
 async function targetsFor(method: string, params: Record<string, unknown>): Promise<AppInfo[]> {
   const targetPID = pidParam(params, "targetPID")
-  // targetPID posts events to that process only; otherwise input goes to the frontmost app.
-  const inputTarget = () => (targetPID ? appForPid(targetPID) : frontmostApp())
+  // Input goes only to the explicitly targeted process or the last observed one.
+  // An arbitrary frontmost app must never receive keystrokes.
+  const inputTarget = async (): Promise<AppInfo[]> => {
+    const app = targetPID
+      ? await appForPid(targetPID)
+      : lastObservedPid
+        ? await appForPid(lastObservedPid)
+        : undefined
+    return app ? [app] : []
+  }
   switch (method) {
     case "ax_action": {
       const owner = stateOwner(params)
@@ -303,7 +325,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
     }
     case "click_ref": {
       const owner = stateOwner(params)
-      return owner ? [await appForPid(owner), await inputTarget()] : []
+      return owner ? [await appForPid(owner), ...(await inputTarget())] : []
     }
     case "launch_app":
       return typeof params.identifier === "string" ? [await appForIdentifier(params.identifier)] : []
@@ -312,7 +334,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
       return pid ? [await appForPid(pid)] : []
     }
     default:
-      return INPUT_METHODS.has(method) ? [await inputTarget()] : []
+      return INPUT_METHODS.has(method) ? await inputTarget() : []
   }
 }
 
@@ -395,6 +417,17 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     void endSession("server_exit").finally(() => process.exit(0))
   })
+}
+
+/** A ref call without a stateId uses the latest observation (actions report a fresh one). */
+const REF_METHODS = new Set(["click_ref", "ax_action", "element_text"])
+function withLatestState(method: string, params: Record<string, unknown>): Record<string, unknown> {
+  if (!REF_METHODS.has(method) || typeof params.stateId === "string") return params
+  if (typeof params.ref !== "string" || !params.ref) {
+    throw new Error("Missing ref. Press a control by its name with computer_press, or use a ref (e.g. e12) from the latest screen.")
+  }
+  if (!lastStateId) throw new Error("Nothing observed yet. Call computer_launch_app or computer_observe first.")
+  return { ...params, stateId: lastStateId }
 }
 
 /** Recording paths are confined to temp or the data folder. */
@@ -485,7 +518,7 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
     )
   }
 
-  const params = await clickInFrontWhenPossible(method, confinePaths(method, rawParams))
+  const params = await clickInFrontWhenPossible(method, confinePaths(method, withLatestState(method, rawParams)))
   const policy = loadPolicy()
   let inputApp: AppInfo | undefined
   if (isGated(method)) {
@@ -519,7 +552,9 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
     ? policy.grants.find((grant) => appMatches(grant.app, inputApp as AppInfo))?.approvedVia
     : undefined
 
-  if (INPUT_METHODS.has(method) && inputApp) {
+  // Only a named target is the same thing next time. Keys (return, tab), typed text, refs (new on
+  // every screen) and positions are not, so one failure must not block them for days.
+  if (INPUT_METHODS.has(method) && inputApp && typeof params.label === "string" && params.label.trim()) {
     const blocked = findBlockingNegative({
       app: inputApp.name,
       signature: actionSignature(method, params),
@@ -636,15 +671,23 @@ function keyParts(combo: string): { key: string; modifiers: string[] } {
  *  text the agent typed itself, is allowed. */
 const ITEM_REFUSED =
   "Refused: that is one of the user's own items in a list, and the task does not name it, so it stays closed. Do not open existing items; create a new one, or tell the user to name the item they mean."
+/** The last list item the agent picked by name, per app. Return then opens that item, even when
+ *  the app does not report which item is selected. Moving the selection with keys clears it. */
+const pickedItem = new Map<number, boolean>()
+const SELECTION_KEYS = /^(up|down|left|right|home|end|page_?up|page_?down|tab|shift\+tab|escape|esc)$/i
 async function guardListItems(method: string, params: Record<string, unknown>, policy: Policy): Promise<void> {
-  const scope = taskScope(policy.task)
+  const scope = taskScope(policy.task, policy.targets)
   const refuse = () => {
     auditCore({ kind: "deny", reason: "unnamed_list_item", method, sessionID: policy.sessionID })
     throw new Error(ITEM_REFUSED)
   }
   if (method === "click_ref" || method === "ax_action") {
     const info = refTarget(params)
-    if (info && isListItem(info.role, info.ancestors) && !itemAllowed(info.text, scope, typedByAgent)) refuse()
+    if (info && isListItem(info.role, info.ancestors)) {
+      if (!itemAllowed(info.text, scope, typedByAgent)) refuse()
+      const owner = stateOwner(params)
+      if (owner) pickedItem.set(owner, true)
+    }
     return
   }
   if (method === "click" || method === "drag") {
@@ -657,13 +700,35 @@ async function guardListItems(method: string, params: Record<string, unknown>, p
   }
   if (method === "type_text" || method === "press_key") {
     // App commands (cmd+n, cmd+s) are not item navigation.
-    if (method === "press_key" && /\b(cmd|command|ctrl|control|option|alt)\s*\+/i.test(String(params.key ?? ""))) return
+    // (Open, cmd+o and cmd+down, acts on the selected item, so it is checked like Return.)
+    if (
+      method === "press_key" &&
+      /\b(cmd|command|ctrl|control|option|alt)\s*\+/i.test(String(params.key ?? "")) &&
+      !/^(cmd|command)\s*\+\s*(o|down)$/i.test(String(params.key ?? "").trim())
+    )
+      return
     const info = await bridge.call<ElementInfo>("focused_element").catch(() => undefined)
     if (!info?.role || info.focused === false) return
     if (!isListItem(info.role, info.ancestors)) return
     // Typing into a new item's field (empty, or the agent's own text) is how items are created.
     const field = info.role === "AXTextField" || info.role === "AXTextArea" || info.role === "AXComboBox"
     if (field && itemAllowed(info.value || info.title, scope, typedByAgent)) return
+    if (!field && method === "press_key" && info.pid) {
+      const key = String(params.key ?? "").trim()
+      // Arrow keys only move the selection; the key that opens an item is checked against it.
+      if (SELECTION_KEYS.test(key)) {
+        pickedItem.delete(info.pid)
+        return
+      }
+      // The focus is on the list; the key acts on the selected items. Check those.
+      const state = await bridge
+        .call<{ nodes?: TreeNode[] }>("get_app_state", { pid: info.pid, maxDepth: 10, maxNodes: 400 })
+        .catch(() => undefined)
+      const selected = state?.nodes ? selectedItemNames(state.nodes) : []
+      const named = (names: string[]) => names.length === 0 || names.some((name) => itemAllowed(name, scope, typedByAgent))
+      if (selected.length > 0 && selected.every(named)) return
+      if (selected.length === 0 && pickedItem.get(info.pid)) return
+    }
     refuse()
   }
 }
@@ -922,7 +987,44 @@ function describesItsScreen(view: TreeNode[]): boolean {
   return view.filter((node) => node.role && node.role !== "AXGroup" && node.role !== "AXUnknown").length >= FEW_ELEMENTS
 }
 
+/** Controls a person tells apart by sight (colour swatches, icon-only buttons): no name at all. */
+const CONTROL_ROLES = new Set([
+  "AXButton", "AXRadioButton", "AXCheckBox", "AXMenuButton", "AXPopUpButton", "AXColorWell", "AXSegmentedControl", "AXTab",
+])
+const UNNAMED_FOR_PICTURE = 3
+function unnamedControls(view: TreeNode[]): number {
+  const named = (value: unknown) => typeof value === "string" && value.trim() !== "" && value !== HIDDEN
+  return view.filter(
+    (node) => CONTROL_ROLES.has(node.role) && !named(node.title) && !named(node.description) && !named(node.value),
+  ).length
+}
+
+/** No app given: the app observed last, else the app in front. */
+/** Keys and typing go to the app the agent works in. When the user clicked into another app
+ *  (for example the terminal, to answer a question), bring the working app back first. */
+async function backToWorkingApp(targetPID?: number): Promise<void> {
+  if (targetPID || !lastObservedPid) return
+  const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
+  if (!front?.pid || front.pid === lastObservedPid) return
+  await bridge.call("activate_app", { pid: lastObservedPid }).catch(() => undefined)
+  await sleep(150)
+}
+
+async function defaultPid(): Promise<number> {
+  if (lastObservedPid) return lastObservedPid
+  const front = await bridge.call<{ pid?: number }>("frontmost_app")
+  if (!front.pid) throw new Error("No app to observe. Open one with computer_launch_app.")
+  return front.pid
+}
+
 async function observeApp(pid: number, appName: string | undefined, options: ObserveOptions): Promise<Observed> {
+  // A background window's AX tree can disagree with what is drawn. Bring the
+  // target forward before capturing it so refs and the visible window match.
+  const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
+  if (front?.pid && front.pid !== pid) {
+    await bridge.call("activate_app", { pid }).catch(() => undefined)
+    await sleep(120)
+  }
   const result = await guardedCall<{
     stateId: string
     nodes: TreeNode[]
@@ -972,30 +1074,33 @@ server.registerTool(
   "computer_observe",
   {
     description:
-      "Read an application's accessibility tree (refs, roles, control names). A screenshot is attached only when the app does not describe its screen; actions already report what changed, so observe again only when you need the whole screen.",
+      "Read an application's accessibility tree (refs, roles, control names). A screenshot is attached by itself when some controls have no name (colour swatches, icon buttons) or the app lists no elements. Actions already report what changed, so observe again only when you need the whole screen.",
     inputSchema: {
-      pid: z.number().int().optional().describe("Process id of the app. Use this or appName."),
-      appName: z.string().optional().describe("App name, e.g. TextEdit. Use this or pid."),
+      pid: z.number().int().optional().describe("Process id of the app. Default: the app used last."),
+      appName: z.string().optional().describe("App name, e.g. TextEdit. Default: the app used last."),
       maxDepth: z.number().int().default(10),
       maxNodes: z.number().int().default(400),
-      includeScreenshot: z.boolean().default(false).describe("Ask for a picture. It is attached only when the element list is (almost) empty."),
+      includeScreenshot: z.boolean().default(false).describe("Not needed: a picture is attached by itself when some controls have no name or the app lists no elements."),
       maxDimension: z.number().int().optional().describe("Long edge of the downscaled screenshot, e.g. 1400."),
     },
   },
   async ({ pid, appName, maxDepth, maxNodes, includeScreenshot, maxDimension }) => {
     try {
-      const resolved = pid ?? (await resolvePid(appName))
+      const resolved = pid ?? (appName ? await resolvePid(appName) : await defaultPid())
       let observed = await observeApp(resolved, appName, { maxDepth, maxNodes })
       let note = ""
-      if (includeScreenshot) {
-        if (describesItsScreen(observed.view)) {
-          note = "\n(no screenshot: this app lists its elements above, so work from those refs)"
-        } else {
-          // The same look, with a picture: not a second step.
-          observed = await insideWait.run(true, () =>
-            observeApp(resolved, appName, { maxDepth, maxNodes, includeScreenshot: true, maxDimension }),
-          )
-        }
+      // A picture only when it helps: the app lists (almost) nothing, or some controls have no
+      // name and can only be told apart by sight. Text in it is blacked out.
+      const unnamed = unnamedControls(observed.view)
+      const needPicture = !describesItsScreen(observed.view) || unnamed >= UNNAMED_FOR_PICTURE
+      if (needPicture) {
+        // The same look, with a picture: not a second step.
+        observed = await insideWait.run(true, () =>
+          observeApp(resolved, appName, { maxDepth, maxNodes, includeScreenshot: true, maxDimension: maxDimension ?? 1400 }),
+        )
+        if (unnamed >= UNNAMED_FOR_PICTURE) note = `\n(screenshot attached: ${unnamed} controls have no name; tell them apart by sight, then use their refs)`
+      } else if (includeScreenshot) {
+        note = "\n(no screenshot: every control above has a name, so work from those refs)"
       }
       const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
         { type: "text", text: `stateId: ${observed.stateId}\n${observed.tree}${findingsText(observed.findings)}${note}` },
@@ -1016,19 +1121,25 @@ const THEN_HELP =
 const SUBMIT_HELP =
   "Press Return right after, in the same call, to save or confirm a single-line field (a reminder, a search box, a file name). Not for documents or notes, where Return adds a new line, or forms that need a Save button."
 
+/** Every action result carries the remaining budget, so no separate status call is needed. */
+const withBudget = (value: unknown) => {
+  const base = (value && typeof value === "object" ? value : { result: value }) as Record<string, unknown>
+  return text({ ...base, budgetLeft: sessionBudget.remaining })
+}
+
 /** After an action, report what changed on screen, so the model does not need a separate look.
  *  Waits briefly for the app to settle (at most about half a second). Free: no extra step. */
 const SETTLE_MS = [150, 350]
 const MAX_CHANGE_LINES = 40
 async function withChanges(result: unknown, params: Record<string, unknown>) {
   const base = (result && typeof result === "object" ? result : { result }) as Record<string, unknown>
-  if (base.dryRun) return text(base)
+  if (base.dryRun) return withBudget(base)
   try {
     const pid =
       pidParam(params, "targetPID") ??
       stateOwner(params) ??
       (await bridge.call<{ pid?: number }>("frontmost_app")).pid
-    if (!pid) return text(base)
+    if (!pid) return withBudget(base)
     const beforeId = latestStateByPid.get(pid)
     const before = beforeId ? snapshots.get(beforeId) : undefined
     const options = observeOptionsByPid.get(pid) ?? { maxDepth: 10, maxNodes: 400 }
@@ -1046,7 +1157,7 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
       }
       if (diff.added.length || diff.removed.length) break
     }
-    if (!after) return text(base)
+    if (!after) return withBudget(base)
     const line = (node: TreeNode, withRef: boolean) =>
       `${withRef ? `${node.ref} ` : ""}[${node.role}] ${node.title || node.value || ""}`.trimEnd()
     const cap = (lines: string[]) =>
@@ -1054,15 +1165,15 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
     const screen = before
       ? {
           stateId: after.stateId,
-          note: "Use this stateId and its refs for the next action. Typed text shows as [text]; check it with computer_expect.",
+          note: "This is the new screen: do not call computer_observe to check. Use these refs next (stateId is optional). Typed text shows as [text]; check it with computer_expect.",
           added: cap(diff.added.map((node) => line(node, true))),
           removed: cap(diff.removed.map((node) => line(node, false))),
           ...(diff.added.length || diff.removed.length ? {} : { changed: "nothing visible" }),
         }
-      : { stateId: after.stateId, note: "Use this stateId and its refs for the next action.", tree: after.tree }
-    return text({ ...base, screen })
+      : { stateId: after.stateId, note: "This is the new screen: do not call computer_observe to check. Use these refs next.", tree: after.tree }
+    return withBudget({ ...base, screen })
   } catch {
-    return text(base)
+    return withBudget(base)
   }
 }
 
@@ -1115,11 +1226,11 @@ server.registerTool(
   "computer_ax_action",
   {
     description:
-      "Act on an element from computer_observe by ref. Pass the stateId from the same observation; stale refs are rejected.",
+      "Act on an element by ref: press it, or set a field's value. To press a control by its name, computer_press is simpler.",
     inputSchema: {
-      stateId: z.string(),
-      ref: z.string(),
-      action: z.enum(["press", "set_value", "confirm"]),
+      stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
+      ref: z.string().describe("Element id from the latest screen, e.g. e12."),
+      action: z.enum(["press", "set_value", "confirm"]).describe("press a control, set_value of a field (pass value), or confirm."),
       value: z.string().optional(),
       submit: z.boolean().optional().describe(SUBMIT_HELP),
       then: z.string().optional().describe(THEN_HELP),
@@ -1207,8 +1318,14 @@ server.registerTool(
     try {
       const values = texts?.length ? texts : single !== undefined ? [single] : []
       if (!values.length) throw new Error("Pass `text`, or `texts` for several values.")
+      const shortcut = values.find((item) => /\b(cmd|command|ctrl|control|option|alt|shift)\s*\+/i.test(item))
+      if (shortcut)
+        throw new Error(
+          `"${shortcut}" looks like a shortcut. Use computer_key with { key: "${shortcut.toLowerCase()}" } instead of typing it.`,
+        )
       const value = values.join("\n")
       const params = { text: value, targetPID }
+      await backToWorkingApp(targetPID)
       const pid = targetPID ?? stateOwner({})
       // One step for the whole list; every value and key still passes the gate and the item rule.
       const result = await asOneStep(async () => {
@@ -1240,6 +1357,7 @@ server.registerTool(
   async ({ key, targetPID }) => {
     try {
       const params = { key, targetPID }
+      await backToWorkingApp(targetPID)
       return withChanges(await guardedCall("press_key", params), params)
     } catch (error) {
       return failure(error)
@@ -1411,6 +1529,7 @@ async function frameOrCapture(frameId: string | undefined): Promise<string> {
 }
 
 const gridInfo = new Map<string, { rows: number; columns: number; width: number; height: number }>()
+let lastGridFrame: string | undefined
 
 server.registerTool(
   "computer_find_text",
@@ -1419,14 +1538,17 @@ server.registerTool(
       "Find on-screen text by label using OCR and return its center in screenshot pixels. Text-based grounding: no pixel counting needed. Without frameId it captures the screen itself and returns the frameId.",
     inputSchema: {
       frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
-      query: z.string(),
+      query: z.string().optional().describe("The text to look for on screen, e.g. Appearance."),
+      text: z.string().optional().describe("Same as query."),
       exact: z.boolean().default(false),
       maxResults: z.number().int().default(5),
     },
   },
-  async ({ frameId: given, query, exact, maxResults }) => {
+  async ({ frameId: given, query: asked, text: alias, exact, maxResults }) => {
     try {
       const frameId = await frameOrCapture(given)
+      const query = asked ?? alias
+      if (!query) throw new Error("Pass `query`: the text to look for.")
       const found = await guardedCall<{ matches: Array<{ text: string }> }>("find_text", { frameId, query, exact, maxResults })
       return text({ ...found, frameId, matches: shieldMatches(found.matches ?? [], query) })
     } catch (error) {
@@ -1442,7 +1564,7 @@ server.registerTool(
       "Click the center of a text label found by OCR. Optionally verify the AX element under that point before clicking.",
     inputSchema: {
       frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
-      query: z.string(),
+      query: z.string().describe("The text to look for on screen, e.g. Appearance."),
       exact: z.boolean().default(false),
       index: z.number().int().default(0),
       expect: z.string().optional().describe("Required text in the AX element under the point."),
@@ -1483,20 +1605,22 @@ server.registerTool(
   "computer_grid",
   {
     description:
-      "Overlay a labeled grid (A1, B2, ...) on a screenshot. The model picks a cell label instead of pixel coordinates.",
+      "For apps that do not name their controls: a screenshot with a labeled grid (A1, B2, ...). Then click a cell with computer_click_cell. Captures the screen itself when no frameId is given.",
     inputSchema: {
-      frameId: z.string(),
+      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
       rows: z.number().int().default(6),
       columns: z.number().int().default(6),
     },
   },
-  async ({ frameId, rows, columns }) => {
+  async ({ frameId: given, rows, columns }) => {
     try {
+      const frameId = await frameOrCapture(given)
       const result = await guardedCall<{ screenshot: string; frame: Record<string, unknown> }>(
         "grid", { frameId, rows, columns },
       )
       const frame = result.frame as { frameId: string; pixelWidth: number; pixelHeight: number }
       gridInfo.set(frame.frameId, { rows, columns, width: frame.pixelWidth, height: frame.pixelHeight })
+      lastGridFrame = frame.frameId
       return {
         content: [
           { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}` },
@@ -1514,15 +1638,16 @@ server.registerTool(
   {
     description: "Click the center of a labeled grid cell, e.g. 'C4', from computer_grid.",
     inputSchema: {
-      frameId: z.string(),
+      frameId: z.string().optional().describe("The grid's frame. Default: the latest grid."),
       cell: z.string().describe("Label like A1 or C4."),
       expect: z.string().optional(),
       button: z.enum(["left", "right", "middle"]).default("left"),
       count: z.number().int().default(1),
     },
   },
-  async ({ frameId, cell, expect, button, count }) => {
+  async ({ frameId: given, cell, expect, button, count }) => {
     try {
+      const frameId = given ?? lastGridFrame ?? ""
       const info = gridInfo.get(frameId)
       if (!info) return failure("Unknown grid frame. Call computer_grid first.")
       const parsed = cell.trim().toUpperCase().match(/^([A-Z])(\d+)$/)
@@ -1537,11 +1662,13 @@ server.registerTool(
       if (expect) {
         const below = await pointInfo(frameId, x, y)
         if (!below.found || !matchesExpect(below, expect)) {
-          return failure(`Refusing to click cell ${cell}: expected "${expect}", found ${JSON.stringify(below)}.`)
+          return failure(
+            `Refusing to click cell ${cell}: expected "${expect}", found ${JSON.stringify(shieldResult("element_at_point", below, currentScope()))}.`,
+          )
         }
       }
       await guardedCall("click", { frameId, x, y, button, count, label: cell })
-      return text({ clickedCell: cell, x, y })
+      return withChanges({ clickedCell: cell, x, y }, {})
     } catch (error) {
       return failure(error)
     }
@@ -1819,20 +1946,64 @@ server.registerTool(
   },
 )
 
+/** Ask the user at the moment an unapproved app is targeted, and grant only that app
+ *  to the session that already holds the lock. No approval when no session exists:
+ *  the agent must then call computer_ctl_request_access as before. */
+async function approveAppForSession(identifier: string): Promise<boolean> {
+  const policy = loadPolicy()
+  if (!policy.sessionID || policy.dryRun) return false
+  const app = await appForIdentifier(identifier)
+  const name = app.name || identifier
+  const answer = await askHuman(`Allow computer use to control ${name} for this session?`, {
+    yes: "Allow",
+    no: "Deny",
+  })
+  if (answer !== "allow") {
+    auditDecision("deny", policy.sessionID, { reason: "native_approval_denied", app: name })
+    return false
+  }
+  try {
+    const apps = [...new Set([name, app.bundleId, identifier].filter((value): value is string => !!value))]
+    grantAccess({ sessionID: policy.sessionID, apps, approvedVia: "native_prompt" })
+    auditDecision("tool", policy.sessionID, { reason: "native_approval", app: name, apps })
+    return true
+  } catch (error) {
+    auditDecision("deny", policy.sessionID, {
+      reason: "native_approval_failed",
+      app: name,
+      message: error instanceof Error ? error.message : String(error),
+    })
+    return false
+  }
+}
+
 server.registerTool(
   "computer_launch_app",
   {
-    description: "Launch an app by bundle id or name.",
+    description: "Open an app by name or bundle id. Returns its first screen (stateId and elements), so no separate observe is needed. If the app is not approved, the user is asked once and the app is granted for this session.",
     inputSchema: {
-      identifier: z.string().optional().describe("Bundle id or app name"),
-      name: z.string().optional().describe("Same as identifier"),
+      identifier: z.string().optional().describe("App name or bundle id, e.g. Notes or com.apple.Notes."),
+      name: z.string().optional().describe("Same as identifier."),
+      appName: z.string().optional().describe("Same as identifier."),
     },
   },
-  async ({ identifier, name }) => {
+  async ({ identifier, name, appName }) => {
     try {
-      const id = identifier ?? name
-      if (!id) throw new Error("Pass identifier (a bundle id or app name).")
-      const launched = await guardedCall<Record<string, unknown>>("launch_app", { identifier: id })
+      const id = identifier ?? name ?? appName
+      if (!id) throw new Error("Pass the app's name, e.g. { identifier: \"Notes\" }.")
+      let launched: Record<string, unknown>
+      try {
+        launched = await guardedCall<Record<string, unknown>>("launch_app", { identifier: id })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/not approved/.test(message)) throw error
+        if (!(await approveAppForSession(id))) {
+          throw new Error(
+            `${message} Approval was not granted; the user can approve with computer_ctl_request_access.`,
+          )
+        }
+        launched = await guardedCall<Record<string, unknown>>("launch_app", { identifier: id })
+      }
       // Return the app's first screen too, so no separate observe is needed (free: not a step).
       try {
         const app = await appForIdentifier(id)
@@ -1882,15 +2053,16 @@ server.registerTool(
       "this releases it only when the user's request asks to read a named item and that item is open. " +
       "Returns up to 2000 characters; pass the returned nextOffset to read more. Secrets stay hidden.",
     inputSchema: {
-      stateId: z.string(),
-      ref: z.string(),
-      offset: z.number().int().min(0).default(0),
+      stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
+      ref: z.string().describe("Element id from the latest screen, e.g. e12."),
+      offset: z.number().int().min(0).default(0).describe("Where to start; pass the nextOffset a previous read returned."),
     },
   },
-  async ({ stateId, ref, offset }) => {
+  async ({ stateId: given, ref, offset }) => {
     try {
-      const nodes = rawStates.get(stateId)
-      if (!nodes) return failure("Unknown stateId. Call computer_observe first.")
+      const stateId = given ?? lastStateId
+      const nodes = stateId ? rawStates.get(stateId) : undefined
+      if (!stateId || !nodes) return failure("Unknown screen. Call computer_observe first, then pass the ref of the item to read.")
       const allowed = readAllowed(nodes, ref, currentScope())
       if (!allowed.ok) {
         auditCore({ kind: "deny", reason: "read_outside_task", method: "element_text", ref })
@@ -1923,16 +2095,17 @@ server.registerTool(
   "computer_press",
   {
     description:
-      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`.",
+      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`. To open a file or item the user named (a file in Finder, a note), pass `open: true`: it selects the item, then presses cmd+o.",
     inputSchema: {
-      name: z.string(),
+      name: z.string().describe("The control's visible name, e.g. Save, Table, Appearance."),
       pid: z.number().int().optional().describe("The app's pid. Default: the app observed last."),
       appName: z.string().optional(),
       role: z.string().optional().describe("Narrow by role, e.g. AXButton."),
       index: z.number().int().optional().describe("Which match, from the list returned when several share the name."),
+      open: z.boolean().optional().describe("Double-click to open the named file or item."),
     },
   },
-  async ({ name, pid, appName, role, index }) => {
+  async ({ name, pid, appName, role, index, open }) => {
     try {
       const target = pid ?? (appName ? await resolvePid(appName) : lastObservedPid)
       if (!target) throw new Error("Nothing observed yet. Pass pid or appName.")
@@ -1971,6 +2144,14 @@ server.registerTool(
       }
       const chosen = (index === undefined ? top : matches)[index ?? 0]
       if (!chosen) return failure(`No match at index ${index}.`)
+      if (open) {
+        // Select it, then use the app's Open command. (A click with count 2 only selects in Finder.)
+        const clickParams = { stateId, ref: chosen.ref, button: "left", count: 1, modifiers: [] as string[] }
+        await guardedCall<Record<string, unknown>>("click_ref", clickParams)
+        const openParams = { key: "cmd+o", targetPID: target }
+        const opened = await guardedCall<Record<string, unknown>>("press_key", openParams)
+        return withChanges({ ...opened, opened: { name, ref: chosen.ref, role: chosen.role } }, openParams)
+      }
       const params = { stateId, ref: chosen.ref, action: "press" }
       const result = await guardedCall<Record<string, unknown>>("ax_action", params)
       return withChanges({ ...result, pressed: { name, ref: chosen.ref, role: chosen.role } }, params)
@@ -1986,8 +2167,8 @@ server.registerTool(
     description:
       "Click the center of an AX element by ref, using its real frame. For controls that ignore AXPress.",
     inputSchema: {
-      stateId: z.string().optional(),
-      ref: z.string(),
+      stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
+      ref: z.string().describe("Element id from the latest screen, e.g. e12."),
       button: z.enum(["left", "right", "middle"]).default("left"),
       count: z.number().int().default(1),
       modifiers: z.array(z.string()).default([]),
@@ -2009,7 +2190,7 @@ server.registerTool(
   {
     description: "Poll OCR until expected text appears or a timeout elapses. Avoids manual screenshot loops.",
     inputSchema: {
-      query: z.string(),
+      query: z.string().describe("The text to look for on screen, e.g. Appearance."),
       exact: z.boolean().default(false),
       timeoutMs: z.number().int().default(5000),
       intervalMs: z.number().int().default(250),
@@ -2371,7 +2552,7 @@ server.registerTool(
     inputSchema: {
       steps: z.array(
         z.object({
-          method: z.string(),
+          method: z.string().describe("A helper method: click_ref, ax_action, type_text, press_key, scroll, click, wait."),
           params: z.record(z.string(), z.unknown()).optional(),
           waitBefore: z.number().int().optional().describe("Milliseconds to wait before this step."),
           waitAfter: z.number().int().optional().describe("Milliseconds to wait after this step."),

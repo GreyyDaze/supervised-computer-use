@@ -91,7 +91,9 @@ const handlers = {
             { ref: "e6", role: "AXWebArea", children: ["e7"] },
             { ref: "e8", role: "AXButton", title: "Buy Now" },
             ...addedRows,
-            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...addedRows.map((row) => row.ref)] },
+            // FAKE_SWATCHES=1: colour swatches with no name, told apart only by sight.
+            ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"].map((ref) => ({ ref, role: "AXButton" })) : []),
+            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...addedRows.map((row) => row.ref), ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"] : [])] },
           ]
         : [],
   }),

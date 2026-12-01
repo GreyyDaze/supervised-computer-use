@@ -74,12 +74,13 @@ test("secret patterns: ids, hashes, paths and ordinary words stay", () => {
 // Task scope
 // ---------------------------------------------------------------------------
 
-test("task scope: verbs pick the kind; quotes, 'named' and 'the X note' pick the target", () => {
+test("task scope: verbs pick the kind; targets come only from the explicit list", () => {
   assert.equal(shield.taskScope('In "System Settings > Appearance", set accent color to red.').kind, "create")
   assert.equal(shield.taskScope("Create a 2x2 table in the Notes app and fill with contents").kind, "create")
-  assert.deepEqual(shield.taskScope('Summarize my "Groceries" note'), { kind: "read", targets: ["groceries"] })
-  assert.deepEqual(shield.taskScope("Open my shopping note and add milk"), { kind: "open", targets: ["shopping"] })
-  assert.deepEqual(shield.taskScope("Read the note named Trip plan and tell me the dates").targets, ["trip plan"])
+  assert.deepEqual(shield.taskScope('Summarize my "Groceries" note', ["Groceries"]), { kind: "read", targets: ["groceries"] })
+  assert.deepEqual(shield.taskScope("Open my shopping note and add milk", ["shopping"]), { kind: "open", targets: ["shopping"] })
+  assert.deepEqual(shield.taskScope("Read the note named Trip plan and tell me the dates", ["Trip plan"]).targets, ["trip plan"])
+  assert.deepEqual(shield.taskScope('Summarize my "Groceries" note'), { kind: "read", targets: [] }, "no target is guessed from words")
   assert.equal(shield.taskScope("handle my notes").kind, "none")
   assert.equal(shield.taskScope(undefined).kind, "none")
 })
@@ -124,18 +125,21 @@ test("skeleton: controls keep their names; people's text becomes [text]; unknown
 })
 
 test("skeleton: a row label that names the task's target stays visible", () => {
-  const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "dentist" note'))
+  const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "dentist" note', ["dentist"]))
   assert.equal(view.find((node) => node.ref === "b")?.value, "milk, eggs, dentist at 5")
 })
 
-test("reads: only for a read task, only on the named item once it is open", () => {
-  const read = shield.taskScope('Summarize my "Groceries" note')
+test("reads: only when the task asks to read or names the item, and only on that item once it is open", () => {
+  const read = shield.taskScope('Summarize my "Groceries" note', ["Groceries"])
   assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Create a note")).ok, false)
   assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Summarize my note")).ok, false)
-  assert.equal(shield.readAllowed(notes(), "body", shield.taskScope('Summarize my "Trip" note')).ok, false)
+  assert.equal(shield.readAllowed(notes(), "body", shield.taskScope('Summarize my "Trip" note', ["Trip"])).ok, false)
   assert.equal(shield.readAllowed(notes("r1"), "body", read).ok, true)
-  assert.equal(shield.inputAllowed(notes(), shield.taskScope('Open "Trip" and add a line')).ok, false)
-  assert.equal(shield.inputAllowed(notes("r1"), shield.taskScope('Open "Groceries" and add milk')).ok, true)
+  // Any verb: a task that names the item may read it ("add the items in the Groceries list").
+  assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Add the items in my Groceries note to Reminders", ["Groceries"])).ok, true)
+  assert.equal(shield.readAllowed(notes(), "body", shield.taskScope("Add the items in my Trip note to Reminders", ["Trip"])).ok, false)
+  assert.equal(shield.inputAllowed(notes(), shield.taskScope('Open "Trip" and add a line', ["Trip"])).ok, false)
+  assert.equal(shield.inputAllowed(notes("r1"), shield.taskScope('Open "Groceries" and add milk', ["Groceries"])).ok, true)
   assert.equal(shield.inputAllowed(notes(), shield.taskScope("Create a note")).ok, true)
 })
 
@@ -147,7 +151,12 @@ type Result = Awaited<ReturnType<Client["callTool"]>>
 const all = (result: Result) => (result.content as Array<{ text?: string }>).map((block) => block.text ?? "").join("\n")
 const body = (result: Result) => (result.content as Array<{ text?: string }>)[0]?.text ?? ""
 
-async function withServer(task: string, env: Record<string, string>, run: (client: Client) => Promise<void>) {
+async function withServer(
+  task: string,
+  env: Record<string, string>,
+  run: (client: Client) => Promise<void>,
+  targets: string[] = [],
+) {
   const client = new Client({ name: "shield-test", version: "1.0.0" })
   await client.connect(
     new StdioClientTransport({
@@ -160,12 +169,13 @@ async function withServer(task: string, env: Record<string, string>, run: (clien
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
+        COMPUTER_USE_TOOLS: "full",
         COMPUTER_USE_HIDE_OTHERS: "0",
         ...env,
       },
     }),
   )
-  policy.grantAccess({ sessionID: "shield", apps: ["Notes", "TextEdit"], approvedVia: "test_prompt", task })
+  policy.grantAccess({ sessionID: "shield", apps: ["Notes", "TextEdit"], approvedVia: "test_prompt", task, targets })
   try {
     await run(client)
   } finally {
@@ -222,13 +232,13 @@ test("server: a read task reads only the named, open note; capped, paged, key hi
     assert.ok(!page.text.includes(KEY))
     assert.equal(page.text.length <= 2000 + 40, true)
     assert.equal(page.nextOffset, 2000)
-  })
+  }, ["Groceries"])
   await withServer('Summarize my "Groceries" note', { FAKE_NOTES_SELECTED: "n5" }, async (client) => {
     await call(client, "computer_observe", { pid: 102 })
     const other = await call(client, "computer_read_text", { stateId: "state-102", ref: "n6" })
     assert.equal(other.isError, true, "another note is open: nothing is read")
     assert.match(body(other), /Open "groceries" first/)
-  })
+  }, ["Groceries"])
 })
 
 test("server: an open task types only into the named item, or its name to search", async () => {
@@ -239,10 +249,10 @@ test("server: an open task types only into the named item, or its name to search
     assert.match(body(wrong), /Open it first/)
     const search = await call(client, "computer_type", { text: "Groceries" })
     assert.notEqual(search.isError, true, body(search))
-  })
+  }, ["Groceries"])
   await withServer('Open my "Groceries" note and add milk', { FAKE_NOTES_SELECTED: "n4" }, async (client) => {
     await call(client, "computer_observe", { pid: 102 })
     const right = await call(client, "computer_type", { text: "milk" })
     assert.notEqual(right.isError, true, body(right))
-  })
+  }, ["Groceries"])
 })

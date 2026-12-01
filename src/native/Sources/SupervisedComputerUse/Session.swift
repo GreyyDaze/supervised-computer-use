@@ -24,9 +24,12 @@ final class StopMonitor {
     var stopped: Bool { lock.lock(); defer { lock.unlock() }; return stoppedFlag }
     var available: Bool { lock.lock(); defer { lock.unlock() }; return availableFlag }
 
+    /// The keyboard tap runs only while a session is armed. Between sessions it is switched off,
+    /// so no key of the user's passes through this process.
     func setArmed(_ value: Bool) {
-        if AXIsProcessTrusted() { start() } // never prompt from here
-        lock.lock(); armedFlag = value; lock.unlock()
+        if value, AXIsProcessTrusted() { start() } // never prompt from here
+        lock.lock(); armedFlag = value; let tap = tapPort; lock.unlock()
+        if let tap { CGEvent.tapEnable(tap: tap, enable: value) }
     }
 
     func resume() {
@@ -109,7 +112,8 @@ private func stopTapCallback(
     userInfo: UnsafeMutableRawPointer?
 ) -> Unmanaged<CGEvent>? {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let tap = StopMonitor.shared.tapPort { CGEvent.tapEnable(tap: tap, enable: true) }
+        // Back on only while a session needs the Esc stop.
+        if StopMonitor.shared.armed, let tap = StopMonitor.shared.tapPort { CGEvent.tapEnable(tap: tap, enable: true) }
         return Unmanaged.passUnretained(event)
     }
     // Esc is keycode 53. Ignore Esc that this process posted itself (agent input).

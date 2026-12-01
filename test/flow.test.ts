@@ -229,17 +229,18 @@ test("list items: names hidden and items closed unless named; sidebars and new i
     { ref: "list", role: "AXTable", children: ["n", "e"] },
     { ref: "w", role: "AXWindow", children: ["side", "list"] },
   ]
-  const view = (task: string) => new Map(shield.skeletonNodes(nodes, shield.taskScope(task)).map((node) => [node.ref, node.value]))
+  const view = (task: string, targets: string[] = []) =>
+    new Map(shield.skeletonNodes(nodes, shield.taskScope(task, targets)).map((node) => [node.ref, node.value]))
   assert.equal(view("Create a table in Notes").get("s1"), "Appearance", "sidebar names stay")
   assert.equal(view("Create a table in Notes").get("n1"), shield.HIDDEN)
-  assert.equal(view('Summarize my "Groceries" note').get("n1"), "Groceries")
+  assert.equal(view('Summarize my "Groceries" note', ["Groceries"]).get("n1"), "Groceries")
   assert.equal(shield.isListItem("AXRow", ["AXTable", "AXWindow"]), true)
   assert.equal(shield.isListItem("AXRow", ["AXOutline", "AXWindow"]), false)
   assert.equal(shield.isListItem("AXCell", ["AXRow", "AXTable", "AXTextArea"]), false, "a table inside a document is content")
-  // "a TODO text file" names TODO.txt; "the black SVG file" names black.svg.
-  assert.equal(shield.mentionsTarget("TODO.txt", shield.taskScope("There's a TODO text file on the desktop.")), true)
-  assert.equal(shield.mentionsTarget("black.svg", shield.taskScope("Resize the black SVG file on the desktop")), true)
-  assert.equal(shield.mentionsTarget("Groceries", shield.taskScope("There's a TODO text file on the desktop.")), false)
+  // Targets are supplied explicitly, never guessed out of the task sentence.
+  assert.equal(shield.mentionsTarget("TODO.txt", shield.taskScope("There's a TODO text file on the desktop.", ["TODO.txt"])), true)
+  assert.equal(shield.mentionsTarget("black.svg", shield.taskScope("Resize the black SVG file on the desktop", ["black.svg"])), true)
+  assert.equal(shield.mentionsTarget("Groceries", shield.taskScope("There's a TODO text file on the desktop.", ["TODO.txt"])), false)
 })
 
 test("server: an unnamed note cannot be clicked, by ref or by position; a named one can", async () => {
@@ -250,11 +251,11 @@ test("server: an unnamed note cannot be clicked, by ref or by position; a named 
     const byRef = await client.callTool({ name: "computer_click_ref", arguments: { ref: "n4" } })
     assert.equal(byRef.isError, true)
     assert.match(body(byRef), /does not name it/)
-    const byPoint = await client.callTool({ name: "computer_click", arguments: { frameId: "frame-1", x: 10, y: 10 } })
+    const byPoint = await client.callTool({ name: "computer_click_text", arguments: { query: "Groceries" } })
     assert.equal(byPoint.isError, true)
     assert.match(body(byPoint), /does not name it/)
 
-    policy.setTask("flow", 'Open my "Groceries" note', "msg-named")
+    policy.setTask("flow", 'Open my "Groceries" note', "msg-named", ["Groceries"])
     await client.callTool({ name: "computer_observe", arguments: { pid: 102 } })
     const named = await client.callTool({ name: "computer_click_ref", arguments: { ref: "n4" } })
     assert.notEqual(named.isError, true, body(named))
@@ -286,5 +287,75 @@ test("press by name, a list typed in one call, and launch returning the first sc
     assert.equal(sent.filter((entry) => entry.method === "press_key" && entry.params.key === "tab").length, 3)
     const status = JSON.parse(body(await client.callTool({ name: "computer_status", arguments: {} })))
     assert.equal(status.stepsUsed, 3, "launch + press + one call for all four values")
+  })
+})
+
+test("all tools are listed by default; COMPUTER_USE_TOOLS=core keeps the main ones; IDs fill themselves", async () => {
+  await withServer(["TextEdit"], {}, async (client) => {
+    const names = (await client.listTools()).tools.map((tool) => tool.name)
+    assert.ok(names.includes("computer_capture_window") && names.length > 40, `${names.length} tools`)
+    policy.setTask("flow", "press OK in TextEdit", "msg-ids")
+    const launched = await client.callTool({ name: "computer_launch_app", arguments: { appName: "TextEdit" } })
+    assert.notEqual(launched.isError, true, body(launched))
+    const look = await client.callTool({ name: "computer_observe", arguments: {} })
+    assert.match(body(look), /stateId: state-101/, "observe without an app uses the last one")
+    const press = await client.callTool({ name: "computer_ax_action", arguments: { ref: "e3", action: "press" } })
+    assert.notEqual(press.isError, true, body(press))
+    assert.match(body(press), /do not call computer_observe/)
+    const noRef = await client.callTool({ name: "computer_click_ref", arguments: { ref: "" } })
+    assert.match(body(noRef), /computer_press/)
+  })
+  await withServer(["TextEdit"], { COMPUTER_USE_TOOLS: "core" }, async (client) => {
+    const names = (await client.listTools()).tools.map((tool) => tool.name)
+    assert.ok(names.length <= 20 && !names.includes("computer_capture_window"), `${names.length} tools`)
+  })
+})
+
+test("a screenshot comes by itself when controls have no name (colour swatches)", async () => {
+  await withServer(["TextEdit"], { FAKE_SWATCHES: "1" }, async (client) => {
+    const look = await observe(client)
+    assert.equal(images(look), 1, body(look))
+    assert.match(body(look), /4 controls have no name/)
+  })
+})
+
+test("server: Return on a list opens the selected item only when the task names it", async () => {
+  // Finder and Notes keep the focus on the list itself; the key acts on the selected row.
+  const onList = JSON.stringify({ focused: true, pid: 102, role: "AXTable", ancestors: ["AXWindow", "AXApplication"] })
+  await withServer(["Notes", "TextEdit"], { FAKE_FOCUSED: onList, FAKE_NOTES_SELECTED: "n4" }, async (client) => {
+    policy.setTask("flow", "Add the items in my Groceries note to Reminders", "msg-list-named", ["Groceries"])
+    await client.callTool({ name: "computer_observe", arguments: { pid: 102 } })
+    const open = await client.callTool({ name: "computer_key", arguments: { key: "return" } })
+    assert.notEqual(open.isError, true, body(open))
+
+    policy.setTask("flow", "Create a 2x2 table in the Notes app", "msg-list-unnamed")
+    const refused = await client.callTool({ name: "computer_key", arguments: { key: "return" } })
+    assert.equal(refused.isError, true)
+    assert.match(body(refused), /does not name it/)
+    const arrow = await client.callTool({ name: "computer_key", arguments: { key: "down" } })
+    assert.notEqual(arrow.isError, true, "arrow keys only move the selection")
+  })
+})
+
+test("computer_find_text accepts `text` as well as `query`", async () => {
+  await withServer(["TextEdit"], {}, async (client) => {
+    policy.setTask("flow", "Create a note", "msg-find")
+    const found = await client.callTool({ name: "computer_find_text", arguments: { text: "New Note" } })
+    assert.notEqual(found.isError, true, body(found))
+  })
+})
+
+test("computer_press with open selects the named item and presses cmd+o", async () => {
+  await withServer(["TextEdit"], {}, async (client) => {
+    policy.setTask("flow", "Create a note", "msg-open")
+    await client.callTool({ name: "computer_launch_app", arguments: { identifier: "TextEdit" } })
+    fs.writeFileSync(helperLog, "")
+    const opened = await client.callTool({ name: "computer_press", arguments: { name: "Send", open: true } })
+    assert.notEqual(opened.isError, true, body(opened))
+    const sent = fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    const click = sent.find((entry) => entry.method === "click_ref")
+    assert.equal(click?.params.count, 1, "select first: a click with count 2 only selects in Finder")
+    assert.equal(click?.params.ref, "e5")
+    assert.ok(sent.some((entry) => entry.method === "press_key" && entry.params.key === "cmd+o"), "then the app's Open command")
   })
 })

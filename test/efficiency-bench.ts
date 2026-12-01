@@ -58,6 +58,7 @@ const transport = new StdioClientTransport({
   cwd: root,
   stderr: "inherit",
   env: {
+    COMPUTER_USE_TOOLS: "full",
     ...process.env,
     OPENCODE_COMPUTER_USE_DATA_DIR: scratch,
     OPENCODE_COMPUTER_USE_MEMORY_DIR: memoryDir,

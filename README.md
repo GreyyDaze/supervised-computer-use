@@ -127,6 +127,7 @@ Set these in the environment your agent starts the server with.
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |
+| `COMPUTER_USE_TOOLS` | all | `core` lists only about 19 main tools. Measured on the eval tasks, this did not reduce the agent's tool searches, so all tools are listed by default |
 
 ## What gets logged, and where
 

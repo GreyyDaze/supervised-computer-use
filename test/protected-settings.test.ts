@@ -37,11 +37,14 @@ async function typeOnPage(page: string): Promise<Result> {
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        COMPUTER_USE_TOOLS: "full",
         FAKE_SETTINGS_TITLE: page,
       },
     }),
   )
   try {
+    const observed = await client.callTool({ name: "computer_observe", arguments: { appName: "System Settings" } })
+    assert.notEqual(observed.isError, true, body(observed))
     return await client.callTool({ name: "computer_type", arguments: { text: "1" } })
   } finally {
     await client.close()

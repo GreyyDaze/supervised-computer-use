@@ -6,6 +6,7 @@ import {
   resolveOptions,
   SERVER_NAME,
   NAMESPACE,
+  TOOL_PREFIX,
   type Options,
 } from "./config.ts"
 import { createTools, type CtxLike } from "./tools.ts"
@@ -125,6 +126,12 @@ async function setupPlugin(ctx: SetupContext) {
             case "on":
               state.enabled = true
               await ctx.mcp.reload()
+              // List the tools from the first turn. Execution stays gated by the core
+              // gate until an app is approved, so this only removes discovery searches.
+              await ctx.session.update({
+                sessionID,
+                permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "allow" }],
+              })
               text = [
                 "Computer-use MCP server connected. Still gated: call computer_ctl_request_access before using any computer tool.",
                 await checkPermissions(sessionID),
@@ -135,6 +142,10 @@ async function setupPlugin(ctx: SetupContext) {
             case "off":
               state.enabled = false
               await ctx.mcp.reload()
+              await ctx.session.update({
+                sessionID,
+                permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "deny" }],
+              })
               text = guiding
                 ? "Computer-use MCP server disconnected. Permission setup stopped: nothing was changed."
                 : "Computer-use MCP server disconnected."

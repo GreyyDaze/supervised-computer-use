@@ -34,6 +34,7 @@ async function withServer(apps: string[], env: Record<string, string>, run: (cli
         OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
         OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
         OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
+        COMPUTER_USE_TOOLS: "full",
         FAKE_HELPER_LOG: helperLog,
         COMPUTER_USE_HIDE_OTHERS: "0",
         ...env,
@@ -70,12 +71,22 @@ test("a wait that polls many times uses one step of the budget", async () => {
 })
 
 test("launching by bundle id works for an app approved by its name", { skip: process.platform !== "darwin" }, async () => {
-  await withServer(["System Settings"], {}, async (client) => {
+  await withServer(["System Settings"], { OPENCODE_COMPUTER_USE_CONFIRM: "/usr/bin/false" }, async (client) => {
     const byId = await client.callTool({ name: "computer_launch_app", arguments: { identifier: "com.apple.systempreferences" } })
     assert.notEqual(byId.isError, true, body(byId))
     const other = await client.callTool({ name: "computer_launch_app", arguments: { identifier: "com.apple.Notes" } })
     assert.equal(other.isError, true, "an app that was not approved is still refused")
     assert.match(body(other), /not approved/)
+  })
+})
+
+test("an unapproved app is granted after the user approves at launch", { skip: process.platform !== "darwin" }, async () => {
+  const confirm = path.join(root, "test", "fixtures", "confirm-allow.sh")
+  await withServer(["System Settings"], { OPENCODE_COMPUTER_USE_CONFIRM: confirm }, async (client) => {
+    const launched = await client.callTool({ name: "computer_launch_app", arguments: { identifier: "com.apple.Notes" } })
+    assert.notEqual(launched.isError, true, body(launched))
+    const audit = fs.readFileSync(path.join(dataDir, "audit.jsonl"), "utf8")
+    assert.ok(audit.includes('"reason":"native_approval"'), "the approval is recorded")
   })
 })
 
