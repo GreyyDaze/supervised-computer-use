@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { NativeBridge } from "./bridge.ts"
@@ -57,6 +59,13 @@ const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
 const maxSteps = Number(process.env.COMPUTER_USE_MAX_STEPS ?? 40)
 const timeoutMs = Number(process.env.COMPUTER_USE_TIMEOUT_MS ?? 300_000)
 const sessionBudget = new SessionBudget(maxSteps, timeoutMs)
+/** Inside a wait tool, its polls are free: the wait itself was charged once. */
+const insideWait = new AsyncLocalStorage<true>()
+/** Charge one step for a wait tool, then run its polls without charging each one. */
+function asOneStep<T>(run: () => Promise<T>): Promise<T> {
+  sessionBudget.check()
+  return insideWait.run(true, run)
+}
 const watchdog = new Watchdog()
 let lastAction: { method: string; params: Record<string, unknown> } | undefined
 
@@ -195,6 +204,25 @@ function stateOwner(params: Record<string, unknown>): number | undefined {
   return stateId ? stateApps.get(stateId) : undefined
 }
 
+const BUNDLE_ID = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/
+/** A bundle id gets its app's real name, so an approval by name ("System Settings") matches
+ *  a launch by bundle id ("com.apple.systempreferences"). Anything else is taken as a name. */
+async function appForIdentifier(identifier: string): Promise<AppInfo> {
+  if (!BUNDLE_ID.test(identifier)) return { name: identifier }
+  const name = await new Promise<string | undefined>((resolve) => {
+    execFile(
+      "/usr/bin/mdfind",
+      [`kMDItemCFBundleIdentifier == '${identifier}'`],
+      { timeout: 3000 },
+      (error, stdout) => {
+        const path = error ? undefined : stdout.split("\n").find((line) => line.endsWith(".app"))
+        resolve(path?.split("/").pop()?.replace(/\.app$/, ""))
+      },
+    )
+  })
+  return { name: name ?? identifier, bundleId: identifier }
+}
+
 /** Every app a call can reach. The last entry is the one that receives global input. */
 async function targetsFor(method: string, params: Record<string, unknown>): Promise<AppInfo[]> {
   const targetPID = pidParam(params, "targetPID")
@@ -210,9 +238,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
       return owner ? [await appForPid(owner), await inputTarget()] : []
     }
     case "launch_app":
-      return typeof params.identifier === "string"
-        ? [{ name: params.identifier, bundleId: params.identifier }]
-        : []
+      return typeof params.identifier === "string" ? [await appForIdentifier(params.identifier)] : []
     case "activate_app": {
       const pid = pidParam(params, "pid")
       return pid ? [await appForPid(pid)] : []
@@ -351,19 +377,35 @@ async function guardedCall<T>(method: string, rawParams: Record<string, unknown>
   }
 }
 
+/** Pointer input sent to a process in the background (targetPID) is ignored by some controls,
+ *  such as the System Settings colour swatches. When that process is already in front, a normal
+ *  click reaches the same app, so send that instead. */
+const POINTER_METHODS = new Set(["click", "click_ref", "drag", "scroll"])
+async function clickInFrontWhenPossible(
+  method: string,
+  params: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const targetPID = pidParam(params, "targetPID")
+  if (!targetPID || !POINTER_METHODS.has(method)) return params
+  const front = await bridge.call<{ pid?: number }>("frontmost_app")
+  if (front.pid !== targetPID) return params
+  const { targetPID: _dropped, ...rest } = params
+  return rest
+}
+
 async function guardedCallOnce<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
   // While the human answers a dialog or types a secret, nothing runs: no input, no screenshots.
   if (humanBusy) {
     throw new Error(`Paused: ${humanBusy}. Wait for your previous call to return; do not take screenshots or act meanwhile.`)
   }
-  sessionBudget.check()
+  if (!insideWait.getStore()) sessionBudget.check()
   if (watchdog.stuck) {
     throw new Error(
       "Stuck detected: the same action failed three times in a row. Stop and report progress; do not keep retrying.",
     )
   }
 
-  const params = confinePaths(method, rawParams)
+  const params = await clickInFrontWhenPossible(method, confinePaths(method, rawParams))
   const policy = loadPolicy()
   let inputApp: AppInfo | undefined
   if (isGated(method)) {
@@ -1535,6 +1577,7 @@ server.registerTool(
   },
   async ({ query, exact, timeoutMs, intervalMs }) => {
     try {
+      return await asOneStep(async () => {
       const deadline = Date.now() + Math.min(timeoutMs, 30_000)
       let lastTexts: string[] = []
       while (Date.now() < deadline) {
@@ -1577,6 +1620,7 @@ server.registerTool(
         await sleep(intervalMs)
       }
       return text({ found: false, text: query, saw: lastTexts })
+      })
     } catch (error) {
       return failure(error)
     }
@@ -1596,6 +1640,7 @@ server.registerTool(
   },
   async ({ titleContains, ownerContains, timeoutMs, intervalMs }) => {
     try {
+      return await asOneStep(async () => {
       const deadline = Date.now() + Math.min(timeoutMs, 30_000)
       const needleTitle = titleContains?.toLowerCase() ?? ""
       const needleOwner = ownerContains?.toLowerCase() ?? ""
@@ -1612,6 +1657,7 @@ server.registerTool(
         await sleep(intervalMs)
       }
       return text({ found: false, titleContains, ownerContains })
+      })
     } catch (error) {
       return failure(error)
     }

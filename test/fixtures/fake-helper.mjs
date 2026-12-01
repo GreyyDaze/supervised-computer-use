@@ -67,6 +67,8 @@ const handlers = {
     return { ok: true, ref: params.ref }
   },
   click_ref: (params) => ({ clicked: true, ref: params.ref }),
+  list_windows: () => ({ windows: [{ windowId: 1, pid: 101, owner: "TextEdit", title: "Untitled" }] }),
+  launch_app: (params) => ({ launched: params.identifier }),
   type_text: (params) => {
     if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })
     if (params.text === "PRESS_ESC" && armed) {
