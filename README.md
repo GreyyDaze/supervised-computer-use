@@ -4,6 +4,7 @@ Let your coding agent use the apps on your Mac, with you in control.
 
 - **You approve each app** before the agent can touch it.
 - **A safety gate checks every action.** It asks you before the agent sends, deletes or submits something, refuses to change permissions or make purchases, and hands password fields to you.
+- **It sees structure, not your writing.** Notes, documents and messages show as `[text]`, screenshots have text blacked out, and secrets are hidden. It reads an item only when you ask it to by name.
 - **Every decision is logged**, and **Esc stops it** at any time.
 
 It supports three coding agents: **OpenCode**, **free-pi** and **Freebuff**, each set up with one command.
@@ -73,11 +74,11 @@ After `supervised-computer-use install freebuff`, start Freebuff and answer **y*
 If Freebuff can't show the approval prompt, approve from another terminal:
 
 ```bash
-npx supervised-computer-use approve --session freebuff --apps TextEdit
+npx supervised-computer-use approve --session freebuff --apps TextEdit --task "your request"
 npx supervised-computer-use approve --session freebuff --release     # when finished
 ```
 
-A terminal approval lasts 30 minutes (`--minutes` to change it).
+A terminal approval lasts 30 minutes (`--minutes` to change it). `--task` is your request in your own words: it decides what the agent may read.
 
 ## The safety gate
 
@@ -103,6 +104,7 @@ Set the mode with `/computer-use mode …` in OpenCode, or `supervised-computer-
 
 Other protections:
 
+- **Your text stays private by default.** The agent sees control names, not what you wrote. It reads a note or document only when your request names it ("Summarize my \"Groceries\" note"). Keys, tokens, card numbers and passwords are hidden from it and from the logs.
 - **Only the apps you approve.** Nothing runs before you approve an app, approvals end with the session, and only one session can control the screen at a time.
 - **Browsers are view-only.** For web pages the agent should use a browser tool such as Playwright MCP.
 - **Terminals and code editors are click-only**, so the agent can't type commands into them.
@@ -121,7 +123,7 @@ Set these in the environment your agent starts the server with.
 | Variable | Default | What it does |
 |---|---|---|
 | `COMPUTER_USE_MAX_STEPS` | `40` | Actions allowed before the agent must stop and check with you |
-| `COMPUTER_USE_TIMEOUT_MS` | `300000` | Time allowed for the same (5 minutes) |
+| `COMPUTER_USE_TIMEOUT_MS` | `300000` | Computer time allowed per task (5 minutes; thinking is not counted). Start a new budget with `/computer-use reset` or `supervised-computer-use reset` |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |
@@ -145,6 +147,7 @@ Then remove what `install` added to your project (`.opencode/plugins/computer-us
 - macOS only.
 - It works through the real desktop, not a sandbox. Watch it, and keep important work saved.
 - Apps that don't expose their controls to Accessibility need screenshots, which need a vision-capable model.
+- The agent sees list row names and window titles. Secret patterns can miss a secret written as normal words.
 - Known gaps in the gate: pressing Return in a chat box that sends on Return isn't recognized as "send", and drag-and-drop isn't checked for meaning.
 - Computer use is slower than an API or a command. Prefer those when they exist.
 

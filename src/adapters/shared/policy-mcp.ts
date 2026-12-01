@@ -11,6 +11,8 @@ import {
   auditDecision,
   checkAccess,
   grantAccess,
+  setTask,
+  taskFor,
   policyStatus,
   revokeSession,
 } from "../../policy/index.ts"
@@ -84,9 +86,15 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
         apps: z.array(z.string()),
         extras: z.array(z.string()).default([]),
         sessionID: z.string().default(config.defaultSession),
+        task: z
+          .string()
+          .default("")
+          .describe(
+            "The user's request, copied word for word. The user sees it when approving; it decides what text you may read.",
+          ),
       },
     },
-    async ({ apps, extras, sessionID }) => {
+    async ({ apps, extras, sessionID, task }) => {
       try {
         const check = checkAccess({ sessionID, apps, extras })
         if (check.lock && check.lock.sessionID !== sessionID) {
@@ -99,10 +107,25 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
             ),
           )
         }
-        if (check.missing.length === 0) return text({ alreadyGranted: apps })
+        if (check.missing.length === 0) {
+          // A new task in an approved session gets a new budget, but only when the user says so.
+          if (!task.trim() || task.trim() === taskFor(sessionID)) return text({ alreadyGranted: apps })
+          const start = await confirmOnTerminal(
+            `Already approved: ${apps.join(", ")}.\nNew task: ${task}\nStart it with a new step and time budget?`,
+          )
+          if (start) setTask(sessionID, task)
+          return text({
+            alreadyGranted: apps,
+            newTask: !!start,
+            ...(start === null
+              ? { note: "The new task was not recorded. Ask the user to run `supervised-computer-use reset` if the budget runs out." }
+              : {}),
+          })
+        }
 
         const question =
           `Allow computer use to control: ${check.missing.join(", ")}` +
+          (task ? `\nTask: ${task}` : "\nTask: (none given, so no text can be read)") +
           (check.warnings.length ? `\nWarnings: ${check.warnings.join("; ")}` : "") +
           "\nOther apps remain visible. You can stop with Ctrl+C."
         const approved = await confirmOnTerminal(question)
@@ -126,7 +149,7 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           return { content: [{ type: "text" as const, text: "Access denied." }], isError: true }
         }
 
-        const granted = grantAccess({ sessionID, apps, extras, approvedVia: "terminal_prompt" })
+        const granted = grantAccess({ sessionID, apps, extras, task, approvedVia: "terminal_prompt" })
         return text({ granted: granted.grants, warnings: granted.warnings, lock: granted.lock })
       } catch (error) {
         return failure(error)

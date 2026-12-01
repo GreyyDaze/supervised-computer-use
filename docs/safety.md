@@ -51,21 +51,37 @@ Change it with `/computer-use mode manual|auto|skip` (OpenCode) or `supervised-c
 - **Can it be undone?** Switches and menu choices can be set back. Deletes inside an app with an Undo command can be undone. Sending, posting, submitting and downloading can't, and neither can clicking a link in a web page or document. If it can't tell, it treats the action as not undoable.
 - **The dialog** comes from macOS. The agent can't click it: it never has approval for that program, and every agent call is refused while the dialog is open.
 
+## What the agent sees
+
+The agent sees the structure of an app, not what people wrote in it. This is always on.
+
+- **Control names, not content.** It sees buttons, menus, switches, list rows and their names. Text people wrote (notes, documents, messages, web pages, text fields) shows as `[text]`. In a list, each row shows only its first label (for example a note's title), not its preview.
+- **Screenshots have all text blacked out**, here on your Mac, before the image is sent. If the text scan fails, no screenshot is sent at all.
+- **Reading needs your words.** The agent can read an item only when your request asks to read it by name, for example *Summarize my "Groceries" note*, and only once that item is open. It reads up to 2000 characters at a time. A request that doesn't name an item, or that only asks to create or change something, reads nothing.
+- **Typing stays on the named item.** If your request names an item to open or edit, the agent can type only into that item (or type its name to search for it).
+- **Secrets are hidden everywhere**: known key formats (OpenAI, Anthropic, GitHub, AWS, Slack, Google, Stripe and others), private keys, login tokens, card numbers, recovery phrases, and values after words like "password:" or "pin is". This applies to everything the agent receives and to the logs and memory on disk.
+- **The clipboard** shows only its length.
+- **free-pi and Freebuff** show your request in the approval prompt. Check that it matches what you asked: it decides what may be read.
+
+Limits: row names and window titles are visible (often a note's or document's title). The secret patterns can miss a secret written as normal words, and can hide harmless things like some IDs. When you ask the agent to read something, those words do reach the model, because you asked. Zero exposure needs a local model or a separate machine.
+
 ## While it runs
 
 - **Esc stops it, anywhere.** A real Esc press blocks the agent's input at once, ends the session and removes its approvals. Nothing runs until you approve again. Esc sent by the agent itself is ignored.
 - **Other apps are hidden** while it works and come back when it finishes. Set `COMPUTER_USE_HIDE_OTHERS=0` to keep them visible.
 - **Your terminal is blacked out** in every screenshot, zoom, OCR and recording the agent gets. Add other apps with `COMPUTER_USE_EXCLUDE_BUNDLES`. If the blackout can't be applied, no screenshot is returned.
 - **On-screen text is data, not instructions.** Text the agent reads is scanned for common injection phrases ("ignore previous instructions" and similar) and flagged. This is a simple pattern check, not a guarantee.
-- **Limits:** 40 actions and 5 minutes by default (`COMPUTER_USE_MAX_STEPS`, `COMPUTER_USE_TIMEOUT_MS`). After three identical failures the agent must stop and tell you.
+- **Limits:** each task gets 40 actions and 5 minutes of computer time by default (`COMPUTER_USE_MAX_STEPS`, `COMPUTER_USE_TIMEOUT_MS`). Only the time the computer tools run counts, not the model's thinking. A new task starts a new budget: in OpenCode, each message you send; in free-pi and Freebuff, a new task you confirm in the terminal. The agent cannot renew its own budget. When it runs out, it stops and tells you; you start a new one by replying, with `/computer-use reset` (OpenCode), or with `supervised-computer-use reset` in a terminal.
+- **Stuck check:** if the same action on the same target fails three times, that action is blocked. The agent can try another way, or clear the check with `computer_reset` (which does not touch the budget).
 - **Dry run:** `COMPUTER_USE_DRY_RUN=1` checks and logs every action without doing it.
 
 ## What is logged
 
-In `~/.local/share/supervised-computer-use/`:
+In `~/.local/share/supervised-computer-use/` (secrets are removed before anything is saved):
 
 - `core-audit.jsonl`: every action, which app it reached, how that app was approved, and each gate decision with its reasons and your answer.
 - `audit.jsonl`: approvals and releases.
+- `tasks.json`: your latest request per session, which decides what may be read.
 
 Typed text and clipboard contents are never saved, only their length. Passwords you type yourself never pass through the agent.
 
@@ -73,5 +89,6 @@ Typed text and clipboard contents are never saved, only their length. Passwords 
 
 - Pressing Return in a chat box that sends on Return isn't recognized as "send".
 - Drag-and-drop isn't checked for what it does.
+- The agent sees list row names and window titles, which can include private titles.
 - A button the app doesn't label for Accessibility can't be recognized as send or delete.
 - It runs on your real desktop, not in a sandbox or VM.

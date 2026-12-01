@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum CUError: Error {
@@ -68,6 +69,18 @@ func emitEvent(_ event: [String: Any]) {
 
 func stringParam(_ params: [String: Any], _ key: String) -> String? {
     params[key] as? String
+}
+
+/// A number stored in [String: Any]. `as? Double` returns nil for a CGFloat (and AX frames,
+/// screen sizes and origins are CGFloat), which silently turned positions into 0.
+func number(_ value: Any?) -> Double? {
+    switch value {
+    case let double as Double: return double
+    case let float as CGFloat: return Double(float)
+    case let int as Int: return Double(int)
+    case let number as NSNumber: return number.doubleValue
+    default: return nil
+    }
 }
 
 func intParam(_ params: [String: Any], _ key: String) -> Int? {

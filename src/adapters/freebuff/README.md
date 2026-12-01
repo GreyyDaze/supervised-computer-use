@@ -21,7 +21,7 @@ Turn on **Accessibility** and **Screen Recording** for **Supervised Computer Use
 If Freebuff can't show the approval prompt, the agent tells you. Approve from another terminal instead:
 
 ```bash
-npx supervised-computer-use approve --session freebuff --apps TextEdit,Finder
+npx supervised-computer-use approve --session freebuff --apps TextEdit,Finder --task "your request"
 npx supervised-computer-use approve --session freebuff --release     # when finished
 ```
 

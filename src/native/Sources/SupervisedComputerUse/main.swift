@@ -168,6 +168,15 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         }
         return try elementFrameByRef(store: axStore, stateID: stringParam(params, "stateId"), ref: ref)
 
+    case "element_text":
+        guard let ref = stringParam(params, "ref") else {
+            throw CUError.badRequest("element_text requires `ref`.")
+        }
+        return try elementText(
+            store: axStore, stateID: stringParam(params, "stateId"), ref: ref,
+            maxChars: min(intParam(params, "maxChars") ?? 20_000, 100_000)
+        )
+
     case "click_ref":
         guard let ref = stringParam(params, "ref") else {
             throw CUError.badRequest("click_ref requires `ref`.")

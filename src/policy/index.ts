@@ -1,5 +1,6 @@
 import { appendAudit, readAudit } from "./audit.ts"
 import * as lock from "./lock.ts"
+import { setTask } from "./task.ts"
 import {
   addGrants,
   checkApps,
@@ -13,6 +14,7 @@ import {
 } from "./permissions.ts"
 
 export type { ControlLevel, Grant } from "./permissions.ts"
+export { setTask, startNewBudget, taskFor, taskStartedAt } from "./task.ts"
 export type { LockRecord } from "./lock.ts"
 
 export interface AccessRequest {
@@ -21,6 +23,8 @@ export interface AccessRequest {
   extras?: string[]
   /** How the human approved: recorded on each grant and in the audit log. */
   approvedVia?: string
+  /** The user's request in their own words; decides what text the model may read. */
+  task?: string
 }
 
 /** Who owns the lock. Adapters that live as long as the agent keep the default
@@ -67,6 +71,7 @@ export function grantAccess(request: AccessRequest, owner: LockOwner = {}) {
   const extras = request.extras ?? []
   const { missing, warnings } = checkApps(request.apps, loadGrants(), request.sessionID)
   const approvedVia = request.approvedVia ?? "unspecified"
+  if (request.task) setTask(request.sessionID, request.task)
   const grants = makeGrants(missing, extras, request.sessionID, undefined, approvedVia)
   addGrants(grants)
   appendAudit({

@@ -38,13 +38,17 @@ export class StepBudget {
   }
 }
 
-/** Cross-call budget: prevents a slow burn across many small tool calls. */
+/** Only the user starts a new budget: a new message to the agent, or a reset command. */
+export const NEW_BUDGET_HINT =
+  "Stop and tell the user what is done and what is left. Only the user can start a new budget: by sending a new message, with /computer-use reset (OpenCode), or `supervised-computer-use reset` in a terminal."
+
+/** Budget for one task: steps, and the time the computer tools themselves run.
+ *  The model's thinking and its non-computer work (file search, reading) are not counted. */
 export class SessionBudget {
   readonly maxSteps: number
   readonly timeoutMs: number
   private steps = 0
-  /** Starts at the first action, not when the server starts (setup can take minutes). */
-  private started: number | undefined
+  private usedMs = 0
 
   constructor(maxSteps: number, timeoutMs: number) {
     this.maxSteps = maxSteps
@@ -53,24 +57,35 @@ export class SessionBudget {
 
   check(extra = 1): void {
     if (this.steps + extra > this.maxSteps) {
-      throw new Error(`Session step budget exhausted (${this.maxSteps}). Call computer_reset or stop.`)
+      throw new Error(`Session step budget exhausted (${this.maxSteps} steps). ${NEW_BUDGET_HINT}`)
     }
-    this.started ??= Date.now()
-    if (Date.now() - this.started > this.timeoutMs) {
+    if (this.usedMs > this.timeoutMs) {
       throw new Error(
-        `Session time budget exhausted (${Math.round(this.timeoutMs / 1000)}s). Stop and tell the user what is blocking you; computer_reset starts a new budget only if the user wants you to keep going.`,
+        `Session time budget exhausted (${Math.round(this.timeoutMs / 1000)}s of computer time). ${NEW_BUDGET_HINT}`,
       )
     }
     this.steps += extra
+  }
+
+  /** Time a computer tool ran, minus any time spent waiting for the user's answer. */
+  addTime(ms: number): void {
+    if (ms > 0) this.usedMs += ms
   }
 
   get used(): number {
     return this.steps
   }
 
+  get remaining(): { steps: number; seconds: number } {
+    return {
+      steps: Math.max(0, this.maxSteps - this.steps),
+      seconds: Math.max(0, Math.round((this.timeoutMs - this.usedMs) / 1000)),
+    }
+  }
+
   reset(): void {
     this.steps = 0
-    this.started = undefined
+    this.usedMs = 0
   }
 }
 
@@ -83,9 +98,15 @@ export class Watchdog {
     if (this.history.length > 12) this.history.shift()
   }
 
+  /** The last three actions were the same action on the same target, and all failed. */
   get stuck(): boolean {
     const tail = this.history.slice(-3)
     return tail.length === 3 && tail.every((entry) => entry.signature === tail[0].signature && !entry.ok)
+  }
+
+  /** Only that repeated action is blocked: a different target or a different way still runs. */
+  blocks(signature: string): boolean {
+    return this.stuck && this.history.at(-1)?.signature === signature
   }
 
   reset(): void {

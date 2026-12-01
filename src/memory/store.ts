@@ -1,3 +1,4 @@
+import { maskSecrets } from "../core/shield.ts"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
@@ -45,12 +46,13 @@ function readLines(file: string): unknown[] {
 
 function append(file: string, value: unknown): void {
   fs.mkdirSync(MEMORY_DIR, { recursive: true })
-  fs.appendFileSync(file, `${JSON.stringify(value)}\n`, "utf8")
+  // Filtered before it is saved: no secret reaches memory.
+  fs.appendFileSync(file, `${maskSecrets(JSON.stringify(value))}\n`, "utf8")
 }
 
 function rewrite(file: string, values: unknown[]): void {
   fs.mkdirSync(MEMORY_DIR, { recursive: true })
-  fs.writeFileSync(file, values.map((value) => JSON.stringify(value)).join("\n") + "\n", "utf8")
+  fs.writeFileSync(file, values.map((value) => maskSecrets(JSON.stringify(value))).join("\n") + "\n", "utf8")
 }
 
 export function loadExperiences(): Experience[] {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Vision
 
@@ -62,4 +63,45 @@ func findText(
             "frameId": frame.id,
         ]
     }
+}
+
+/// Draws `image` into a new width×height bitmap and blacks out every text region in it, here on
+/// this Mac, before anything is encoded. Screenshots show layout, colours and controls; words are
+/// read through the accessibility tree, where the server decides what the model may see. If the
+/// text scan fails, this throws and no image is produced (fail closed). `extra` draws on top
+/// afterwards (grid labels), so it stays visible.
+func redactedBitmap(
+    _ image: CGImage,
+    width: Int,
+    height: Int,
+    extra: ((NSGraphicsContext) -> Void)? = nil
+) throws -> NSBitmapImageRep {
+    let request = VNDetectTextRectanglesRequest()
+    do {
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    } catch {
+        throw CUError.failed("The text scan failed, so no screenshot is returned.")
+    }
+    guard let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+        throw CUError.failed("Could not allocate the screenshot bitmap.")
+    }
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = context
+    NSImage(cgImage: image, size: NSSize(width: width, height: height))
+        .draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+    // Vision boxes are normalized with a bottom-left origin, the same as this context.
+    let w = CGFloat(width), h = CGFloat(height)
+    NSColor.black.setFill()
+    for observation in request.results ?? [] {
+        let box = observation.boundingBox
+        let pad = max(2, box.height * h * 0.15)
+        NSRect(x: box.minX * w - pad, y: box.minY * h - pad, width: box.width * w + pad * 2, height: box.height * h + pad * 2).fill()
+    }
+    extra?(context)
+    return bitmap
 }

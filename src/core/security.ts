@@ -1,7 +1,8 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { activeSessionGrants } from "../policy/index.ts"
+import { activeSessionGrants, taskFor, taskStartedAt } from "../policy/index.ts"
+import { maskSecrets } from "./shield.ts"
 import { POLICY_DATA_DIR } from "../policy/paths.ts"
 import { PERMISSION_WORDS } from "./gate.ts"
 import {
@@ -91,6 +92,10 @@ export interface Policy {
   lockAcquiredAt?: string
   /** Grants of that session only. Empty means every gated call is refused. */
   grants: ActiveGrant[]
+  /** That session's request in the user's own words (decides what text the model may read). */
+  task?: string
+  /** When that task began. A new value starts a new step and time budget. */
+  taskAt?: string
 }
 
 /** Reads the shared policy store. Only the session holding a live lock counts;
@@ -111,7 +116,15 @@ export function loadPolicy(): Policy {
   } catch {
     grants = []
   }
-  return { dryRun: process.env.COMPUTER_USE_DRY_RUN === "1", sessionID, lockAcquiredAt, grants }
+  let task: string | undefined
+  let taskAt: string | undefined
+  try {
+    task = taskFor(sessionID)
+    taskAt = taskStartedAt(sessionID)
+  } catch {
+    task = undefined
+  }
+  return { dryRun: process.env.COMPUTER_USE_DRY_RUN === "1", sessionID, lockAcquiredAt, grants, task, taskAt }
 }
 
 /** One approved session instance. A re-approval with the same session id is a new instance. */
@@ -181,7 +194,7 @@ export const PROTECTED_SETTINGS_MESSAGE =
 export const APP_METHODS = new Set(["launch_app", "activate_app"])
 /** Methods that need an approved session but are not tied to one app. */
 export const SESSION_METHODS = new Set([
-  "clipboard_read", "clipboard_write", "record_start", "record_stop", "record_render",
+  "clipboard_read", "clipboard_write", "record_start", "record_stop", "record_render", "element_text",
 ])
 /** Methods that change the desktop. Dry-run logs these instead of running them.
  *  Recording is not here: it only writes inside the confined temp/data folders. */
@@ -328,7 +341,8 @@ export function auditCore(event: Record<string, unknown>): void {
   fs.mkdirSync(POLICY_DATA_DIR, { recursive: true })
   fs.appendFileSync(
     CORE_AUDIT(),
-    `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`,
+    // Filtered before it is saved: no secret reaches the log file.
+    `${maskSecrets(JSON.stringify({ ts: new Date().toISOString(), ...event }))}\n`,
     "utf8",
   )
 }

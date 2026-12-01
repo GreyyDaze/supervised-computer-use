@@ -4,6 +4,7 @@
  * supervised-computer-use install <agent>     set up opencode | freepi | freebuff in this folder
  * supervised-computer-use doctor              check the macOS helper and permissions
  * supervised-computer-use approve ...         approve apps from your terminal (Freebuff fallback)
+ * supervised-computer-use reset [--session <agent>]  start a new step and time budget
  * supervised-computer-use mode [manual|auto|skip]   how often the safety gate asks you
  */
 import { install, parseInstallArgs, report } from "./install/index.ts"
@@ -11,7 +12,8 @@ import { install, parseInstallArgs, report } from "./install/index.ts"
 const USAGE = `Usage:
   supervised-computer-use install <opencode|freepi|freebuff> [--dir <project>] [--no-build]
   supervised-computer-use doctor
-  supervised-computer-use approve --session <agent> --apps <App,App> [--release]
+  supervised-computer-use approve --session <agent> --apps <App,App> [--task "<your request>"] [--release]
+  supervised-computer-use reset [--session <agent>]   start a new step and time budget (all sessions if none given)
   supervised-computer-use mode [manual|auto|skip]   (manual: ask before every send/delete/submit;
                                                      auto: ask only when it can't be undone;
                                                      skip: never ask. Permission changes, purchases and
@@ -43,6 +45,14 @@ switch (command) {
   case "approve":
     await import("./policy/cli.ts")
     break
+  case "reset": {
+    const { startNewBudget } = await import("./policy/index.ts")
+    const at = rest.indexOf("--session")
+    const session = at >= 0 ? rest[at + 1] : rest.find((value) => value.startsWith("--session="))?.slice(10)
+    const count = startNewBudget(session)
+    console.log(count ? "New computer-use budget started. Tell the agent to continue." : "No session found to reset.")
+    break
+  }
   case "mode": {
     const { loadMode, saveMode, MODES } = await import("./core/gate.ts")
     const wanted = rest[0]

@@ -207,8 +207,8 @@ func clickRef(
 ) throws -> [String: Any] {
     let frame = try elementFrameByRef(store: store, stateID: stateID, ref: ref)
     let center = CGPoint(
-        x: frame["centerX"] as? Double ?? 0,
-        y: frame["centerY"] as? Double ?? 0
+        x: number(frame["centerX"]) ?? 0,
+        y: number(frame["centerY"]) ?? 0
     )
     try click(at: center, button: button, count: count, modifiers: modifiers, targetPID: targetPID)
     return ["clicked": true, "ref": ref, "x": center.x, "y": center.y]
@@ -347,4 +347,32 @@ func focusedElementInfo() -> [String: Any] {
     var info = gateInfo(value as! AXUIElement)
     info["focused"] = true
     return info
+}
+
+/// The full text of one element (its value, or its descendants' text), for a scoped read. The
+/// server decides whether the task allows the read, caps the length and filters secrets; this
+/// only collects. Password fields are never read.
+func elementText(store: AXStore, stateID: String?, ref: String, maxChars: Int) throws -> [String: Any] {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+    var parts: [String] = []
+    var total = 0
+    func visit(_ node: AXUIElement, _ depth: Int) {
+        guard total < maxChars, depth < 40 else { return }
+        if attributeString(node, kAXSubroleAttribute) == "AXSecureTextField" { return }
+        // A value holds the element's own text; its children would repeat it.
+        if let value = attributeString(node, kAXValueAttribute), !value.isEmpty {
+            parts.append(value)
+            total += value.count
+            return
+        }
+        for child in childElements(node) { visit(child, depth + 1) }
+    }
+    visit(element, 0)
+    let text = parts.joined(separator: "\n")
+    return ["ref": ref, "text": String(text.prefix(maxChars)), "truncated": text.count > maxChars]
 }

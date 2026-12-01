@@ -10,9 +10,9 @@ import {
 } from "./config.ts"
 import { createTools, type CtxLike } from "./tools.ts"
 import { safetyInstructions } from "./safety.ts"
-import { extractIntent } from "./intent.ts"
+import { extractIntent, latestUserTurn } from "./intent.ts"
 import { loadMode, saveMode, MODES, type Mode } from "../core/gate.ts"
-import { clearStaleSession, policyStatus } from "../policy/index.ts"
+import { clearStaleSession, policyStatus, setTask, startNewBudget } from "../policy/index.ts"
 import { describe, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
 import {
   getObservation,
@@ -140,6 +140,11 @@ async function setupPlugin(ctx: SetupContext) {
                 : "Computer-use MCP server disconnected."
               setupStopped = true
               break
+            case "reset":
+              // The user's own command: a new step and time budget for this session's task.
+              startNewBudget(sessionID || undefined)
+              text = "New computer-use budget started for this session. Tell the agent to continue."
+              break
             case "status":
               text = `Computer-use server is ${state.enabled ? "connected" : "disconnected"}. Profile: ${options.profile}. Safety gate mode: ${loadMode()}. No unattended mode.`
               break
@@ -148,7 +153,7 @@ async function setupPlugin(ctx: SetupContext) {
               text = (await checkPermissions(sessionID)) || "Permission check is only needed on macOS."
               break
             default:
-              text = "Usage: /computer-use on | off | status | check | mode [manual|auto|skip]"
+              text = "Usage: /computer-use on | off | status | reset | check | mode [manual|auto|skip]"
           }
 
           // OpenCode does not show the typed slash command, so the reply names it.
@@ -180,6 +185,9 @@ async function setupPlugin(ctx: SetupContext) {
         const sessionID = hookEvent.sessionID ?? ""
         const intent = extractIntent(hookEvent.messages)
         if (!intent) return
+        // The user's own latest message decides what text the model may read.
+        // A new user message is a new task, with a new step and time budget.
+        if (sessionID) setTask(sessionID, intent, latestUserTurn(hookEvent.messages))
 
         const grants = policyStatus(sessionID || undefined).grants as Array<{ app: string }>
         const app = grants.at(-1)?.app

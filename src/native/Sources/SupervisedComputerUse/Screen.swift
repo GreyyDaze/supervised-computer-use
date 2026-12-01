@@ -181,8 +181,8 @@ func maskedDisplayImage(_ id: CGDirectDisplayID) throws -> CGImage {
 func captureRawPNG(displayID: CGDirectDisplayID? = nil) throws -> Data {
     let id = displayID ?? CGMainDisplayID()
     let image = try maskedDisplayImage(id)
-    guard let bitmap = NSBitmapImageRep(cgImage: image) as NSBitmapImageRep?,
-          let png = bitmap.representation(using: .png, properties: [:]) else {
+    guard let png = try redactedBitmap(image, width: image.width, height: image.height)
+        .representation(using: .png, properties: [:]) else {
         throw CUError.permission("Screen Recording permission is not granted, or display is unavailable.")
     }
     return png
@@ -205,25 +205,7 @@ func captureDisplay(
         outHeight = max(1, Int((Double(image.height) * scale).rounded()))
     }
 
-    let bitmap: NSBitmapImageRep
-    if outWidth == image.width && outHeight == image.height {
-        bitmap = NSBitmapImageRep(cgImage: image)
-    } else {
-        guard let resized = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: outWidth, pixelsHigh: outHeight,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else {
-            throw CUError.failed("Could not allocate the downscaled bitmap.")
-        }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: resized)
-        NSImage(cgImage: image, size: NSSize(width: outWidth, height: outHeight))
-            .draw(in: NSRect(x: 0, y: 0, width: outWidth, height: outHeight))
-        NSGraphicsContext.restoreGraphicsState()
-        bitmap = resized
-    }
-
+    let bitmap = try redactedBitmap(image, width: outWidth, height: outHeight)
     guard let png = bitmap.representation(using: .png, properties: [:]) else {
         throw CUError.failed("Could not encode the screenshot as PNG.")
     }
@@ -290,20 +272,7 @@ func zoomFrame(
         targetHeight = cropped.height
     }
 
-    guard let bitmap = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: targetWidth, pixelsHigh: targetHeight,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-    ) else {
-        throw CUError.failed("Could not allocate the zoomed bitmap.")
-    }
-    // Draw the cropped pixels into the output bitmap (previously the bitmap was
-    // encoded empty, so computer_zoom returned a blank image).
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-    NSImage(cgImage: cropped, size: NSSize(width: targetWidth, height: targetHeight))
-        .draw(in: NSRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
-    NSGraphicsContext.restoreGraphicsState()
+    let bitmap = try redactedBitmap(cropped, width: targetWidth, height: targetHeight)
     guard let png = bitmap.representation(using: .png, properties: [:]) else {
         throw CUError.failed("Could not encode the zoomed image.")
     }
@@ -336,19 +305,7 @@ func gridFrame(frame: Frame, rows: Int, columns: Int, store: FrameStore) throws 
     }
     let width = frame.pixelWidth
     let height = frame.pixelHeight
-    guard let bitmap = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-    ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
-        throw CUError.failed("Could not allocate the grid bitmap.")
-    }
-
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
-    NSImage(cgImage: frame.image, size: NSSize(width: width, height: height))
-        .draw(in: NSRect(x: 0, y: 0, width: width, height: height))
-
+    let bitmap = try redactedBitmap(frame.image, width: width, height: height) { context in
     let cellWidth = Double(width) / Double(columns)
     let cellHeight = Double(height) / Double(rows)
     context.cgContext.setStrokeColor(NSColor.systemCyan.cgColor)
@@ -381,7 +338,7 @@ func gridFrame(frame: Frame, rows: Int, columns: Int, store: FrameStore) throws 
             )
         }
     }
-    NSGraphicsContext.restoreGraphicsState()
+    }
 
     guard let png = bitmap.representation(using: .png, properties: [:]), let cgImage = bitmap.cgImage else {
         throw CUError.failed("Could not encode the grid image.")

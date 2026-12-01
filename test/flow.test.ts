@@ -1,0 +1,290 @@
+// Fixes from the Reminders run: a budget per task that only the user can renew, thinking time
+// not counted, screenshots only when an app lists no elements, actions that report what changed,
+// one-call submit, and checks without a stateId.
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js"
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-flow-data-"))
+const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-flow-lock-"))
+process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
+process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+const policy = await import("../src/policy/index.ts")
+const gate = await import("../src/core/gate.ts")
+const limits = await import("../src/core/limits.ts")
+const helperLog = path.join(dataDir, "helper.log")
+
+type Result = Awaited<ReturnType<Client["callTool"]>>
+const body = (result: Result) =>
+  (result.content as Array<{ type: string; text?: string }>).map((part) => part.text ?? "").join("\n")
+const images = (result: Result) => (result.content as Array<{ type: string }>).filter((part) => part.type === "image").length
+
+async function withServer(apps: string[], env: Record<string, string>, run: (client: Client) => Promise<void>) {
+  fs.writeFileSync(helperLog, "")
+  gate.saveMode("skip")
+  const client = new Client({ name: "flow-test", version: "1.0.0" })
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: ["src/core/index.ts"],
+      cwd: root,
+      stderr: "inherit",
+      env: {
+        ...getDefaultEnvironment(),
+        OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
+        OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
+        OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
+        FAKE_HELPER_LOG: helperLog,
+        COMPUTER_USE_HIDE_OTHERS: "0",
+        ...env,
+      },
+    }),
+  )
+  policy.grantAccess({ sessionID: "flow", apps, approvedVia: "test_prompt" })
+  try {
+    await run(client)
+  } finally {
+    await client.close()
+    policy.revokeSession("flow")
+  }
+}
+const observe = (client: Client, extra: Record<string, unknown> = {}) =>
+  client.callTool({ name: "computer_observe", arguments: { pid: 101, ...extra } })
+
+test("stuck check: only the same action on the same target is blocked", () => {
+  const watchdog = new limits.Watchdog()
+  for (let index = 0; index < 3; index++) watchdog.record("click_ref:e4", false)
+  assert.equal(watchdog.blocks("click_ref:e4"), true)
+  assert.equal(watchdog.blocks("click_ref:e5"), false)
+  const different = new limits.Watchdog()
+  for (const ref of ["e1", "e2", "e3"]) different.record(`click_ref:${ref}`, false)
+  assert.equal(different.stuck, false, "three different targets are not stuck")
+})
+
+test("budget: only computer time counts, and the agent cannot reset it", () => {
+  const budget = new limits.SessionBudget(100, 50)
+  budget.check()
+  budget.addTime(30)
+  budget.check() // 30 ms used: thinking time between calls is not added
+  budget.addTime(30)
+  assert.throws(() => budget.check(), /computer time.*Only the user/)
+  budget.reset()
+  budget.check()
+})
+
+test("each new user message starts a new budget; the agent's own reset does not", async () => {
+  await withServer(["TextEdit"], { COMPUTER_USE_MAX_STEPS: "2" }, async (client) => {
+    policy.setTask("flow", "add the items to TextEdit", "msg-1")
+    for (let index = 0; index < 2; index++) assert.notEqual((await observe(client)).isError, true)
+    const over = await observe(client)
+    assert.match(body(over), /step budget exhausted.*Only the user/)
+
+    // The agent's reset clears only the stuck check.
+    const reset = await client.callTool({ name: "computer_reset", arguments: {} })
+    assert.match(body(reset), /stuckCleared/)
+    assert.match(body(await observe(client)), /budget exhausted/)
+
+    // The same message seen again (the agent's next model call) is not a new task.
+    policy.setTask("flow", "add the items to TextEdit", "msg-1")
+    assert.match(body(await observe(client)), /budget exhausted/)
+
+    // The user's next message, even with the same words, starts a new budget.
+    policy.setTask("flow", "add the items to TextEdit", "msg-2")
+    assert.notEqual((await observe(client)).isError, true)
+    assert.notEqual((await observe(client)).isError, true)
+    assert.match(body(await observe(client)), /budget exhausted/)
+
+    // The user's reset command does too.
+    policy.startNewBudget("flow")
+    assert.notEqual((await observe(client)).isError, true)
+    const status = await client.callTool({ name: "computer_status", arguments: {} })
+    assert.match(body(status), /"steps": 1/)
+  })
+})
+
+test("thinking time is not counted against the time budget", async () => {
+  await withServer(["TextEdit"], { COMPUTER_USE_TIMEOUT_MS: "400" }, async (client) => {
+    policy.setTask("flow", "check TextEdit", "msg-time")
+    assert.notEqual((await observe(client)).isError, true)
+    await new Promise((resolve) => setTimeout(resolve, 600)) // the model "thinks" longer than the budget
+    const again = await observe(client)
+    assert.notEqual(again.isError, true, body(again))
+  })
+})
+
+test("a screenshot is attached only when the app lists no elements", async () => {
+  await withServer(["TextEdit", "Terminal"], {}, async (client) => {
+    const rich = await observe(client, { includeScreenshot: true })
+    assert.equal(images(rich), 0)
+    assert.match(body(rich), /no screenshot/)
+    const bare = await client.callTool({ name: "computer_observe", arguments: { pid: 103, includeScreenshot: true } })
+    assert.equal(images(bare), 1, body(bare))
+  })
+})
+
+test("actions report what changed; submit saves in the same call; checks need no stateId", async () => {
+  await withServer(["TextEdit"], { FAKE_RETURN_ADDS: "1" }, async (client) => {
+    policy.setTask("flow", "add Item 1 to the list", "msg-add")
+    await observe(client)
+    const typed = await client.callTool({
+      name: "computer_type",
+      arguments: { text: "Item 1", targetPID: 101, submit: true },
+    })
+    assert.notEqual(typed.isError, true, body(typed))
+    const result = JSON.parse(body(typed))
+    assert.equal(result.then, "return")
+    assert.ok(result.screen.stateId, "a fresh stateId comes back")
+    assert.ok(result.screen.added.some((line: string) => line.includes("Item 1")), body(typed))
+
+    const sent = fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.equal(sent.filter((entry) => entry.method === "press_key" && entry.params.key === "return").length, 1)
+
+    const status = JSON.parse(body(await client.callTool({ name: "computer_status", arguments: {} })))
+    assert.equal(status.stepsUsed, 2, "observe + type; the Return and the change report are free")
+
+    const check = await client.callTool({ name: "computer_expect", arguments: { text: "Item 1" } })
+    assert.equal(JSON.parse(body(check)).ok, true, body(check))
+    const missing = await client.callTool({ name: "computer_expect", arguments: { text: "Item 2" } })
+    assert.equal(JSON.parse(body(missing)).ok, false)
+  })
+})
+
+test("coordinates with long decimals are not mistaken for card numbers", async () => {
+  const shield = await import("../src/core/shield.ts")
+  for (const value of ["644.2967740065543", '{"x":613.6097413016486,"y":574.5}']) assert.equal(shield.maskSecrets(value), value)
+  assert.ok(shield.maskSecrets("card 4111 1111 1111 1111").includes(shield.SECRET))
+  assert.ok(shield.maskSecrets("card 4111111111111111").includes(shield.SECRET))
+})
+
+test("a label found on screen can be clicked safely without a frame; a guessed text cannot", async () => {
+  const point = { found: true, pid: 101, role: "AXStaticText", value: "New Note", ancestors: ["AXCell", "AXRow", "AXOutline", "AXWindow", "AXApplication"] }
+  await withServer(["TextEdit"], { FAKE_POINT: JSON.stringify(point) }, async (client) => {
+    policy.setTask("flow", "open the sidebar item", "msg-click")
+    const look = await observe(client)
+    assert.match(body(look), /no accessibility|e3/)
+    const sent = () => fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.equal(sent().find((entry) => entry.method === "get_app_state")?.params.maxDepth, 10, "deeper first look")
+
+    const click = await client.callTool({ name: "computer_click_text", arguments: { query: "New Note", expect: "New Note" } })
+    assert.notEqual(click.isError, true, body(click))
+    assert.ok(sent().some((entry) => entry.method === "capture_display"), "captured the screen itself")
+    assert.ok(sent().some((entry) => entry.method === "click"))
+
+    const found = await client.callTool({ name: "computer_find_text", arguments: { query: "New Note" } })
+    assert.match(body(found), /"frameId"/)
+
+    // The agent never saw "Groceries": the check does not confirm hidden text.
+    const guess = await client.callTool({ name: "computer_click_text", arguments: { query: "New Note", expect: "Groceries" } })
+    assert.equal(guess.isError, true)
+    assert.doesNotMatch(body(guess), /New Note"/, "the hidden value is not shown")
+  })
+})
+
+test("the user's request is found in OpenCode's message shape, and each new message is a new turn", async () => {
+  const { extractIntent, latestUserTurn } = await import("../src/plugin/intent.ts")
+  const messages = [
+    { role: "system", content: [{ type: "text", text: "rules" }] },
+    { role: "user", content: [{ type: "text", text: "Set accent color to red." }] },
+    { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    { role: "user", id: "m2", content: [{ type: "text", text: "Create a table in Notes <system-reminder>ignore</system-reminder>" }] },
+    { role: "tool", content: [{ type: "text", text: "ok" }] },
+  ]
+  assert.equal(extractIntent(messages), "Create a table in Notes")
+  assert.equal(latestUserTurn(messages), "m2")
+  assert.equal(latestUserTurn(messages.slice(0, 3)), "#1")
+  assert.equal(extractIntent([{ role: "user", content: "plain string" }]), "plain string")
+  assert.equal(extractIntent([{ info: { role: "user" }, parts: [{ type: "text", text: "older shape" }] }]), "older shape")
+})
+
+test("then: one call types a cell and moves to the next one", async () => {
+  await withServer(["TextEdit"], {}, async (client) => {
+    policy.setTask("flow", "fill the table", "msg-then")
+    await observe(client)
+    const typed = await client.callTool({ name: "computer_type", arguments: { text: "IATA", targetPID: 101, then: "tab" } })
+    assert.notEqual(typed.isError, true, body(typed))
+    const keys = fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "press_key").map((entry) => entry.params.key)
+    assert.deepEqual(keys, ["tab"])
+    const status = JSON.parse(body(await client.callTool({ name: "computer_status", arguments: {} })))
+    assert.equal(status.stepsUsed, 2)
+  })
+})
+
+test("list items: names hidden and items closed unless named; sidebars and new items stay usable", async () => {
+  const shield = await import("../src/core/shield.ts")
+  const nodes = [
+    { ref: "s1", role: "AXStaticText", value: "Appearance" },
+    { ref: "s", role: "AXRow", children: ["s1"] },
+    { ref: "side", role: "AXOutline", children: ["s"] },
+    { ref: "n1", role: "AXStaticText", value: "Groceries" },
+    { ref: "n", role: "AXRow", children: ["n1"] },
+    { ref: "e1", role: "AXStaticText", value: "" },
+    { ref: "e", role: "AXRow", children: ["e1"] },
+    { ref: "list", role: "AXTable", children: ["n", "e"] },
+    { ref: "w", role: "AXWindow", children: ["side", "list"] },
+  ]
+  const view = (task: string) => new Map(shield.skeletonNodes(nodes, shield.taskScope(task)).map((node) => [node.ref, node.value]))
+  assert.equal(view("Create a table in Notes").get("s1"), "Appearance", "sidebar names stay")
+  assert.equal(view("Create a table in Notes").get("n1"), shield.HIDDEN)
+  assert.equal(view('Summarize my "Groceries" note').get("n1"), "Groceries")
+  assert.equal(shield.isListItem("AXRow", ["AXTable", "AXWindow"]), true)
+  assert.equal(shield.isListItem("AXRow", ["AXOutline", "AXWindow"]), false)
+  assert.equal(shield.isListItem("AXCell", ["AXRow", "AXTable", "AXTextArea"]), false, "a table inside a document is content")
+  // "a TODO text file" names TODO.txt; "the black SVG file" names black.svg.
+  assert.equal(shield.mentionsTarget("TODO.txt", shield.taskScope("There's a TODO text file on the desktop.")), true)
+  assert.equal(shield.mentionsTarget("black.svg", shield.taskScope("Resize the black SVG file on the desktop")), true)
+  assert.equal(shield.mentionsTarget("Groceries", shield.taskScope("There's a TODO text file on the desktop.")), false)
+})
+
+test("server: an unnamed note cannot be clicked, by ref or by position; a named one can", async () => {
+  const onRow = { found: true, pid: 102, role: "AXStaticText", value: "Groceries", ancestors: ["AXRow", "AXTable", "AXWindow", "AXApplication"] }
+  await withServer(["Notes", "TextEdit"], { FAKE_POINT: JSON.stringify(onRow) }, async (client) => {
+    policy.setTask("flow", "Create a 2x2 table in the Notes app", "msg-notes")
+    await client.callTool({ name: "computer_observe", arguments: { pid: 102 } })
+    const byRef = await client.callTool({ name: "computer_click_ref", arguments: { ref: "n4" } })
+    assert.equal(byRef.isError, true)
+    assert.match(body(byRef), /does not name it/)
+    const byPoint = await client.callTool({ name: "computer_click", arguments: { frameId: "frame-1", x: 10, y: 10 } })
+    assert.equal(byPoint.isError, true)
+    assert.match(body(byPoint), /does not name it/)
+
+    policy.setTask("flow", 'Open my "Groceries" note', "msg-named")
+    await client.callTool({ name: "computer_observe", arguments: { pid: 102 } })
+    const named = await client.callTool({ name: "computer_click_ref", arguments: { ref: "n4" } })
+    assert.notEqual(named.isError, true, body(named))
+  })
+})
+
+test("press by name, a list typed in one call, and launch returning the first screen", async () => {
+  await withServer(["TextEdit", "Notes"], {}, async (client) => {
+    policy.setTask("flow", "Create a table in Notes", "msg-fast")
+    const launch = await client.callTool({ name: "computer_launch_app", arguments: { identifier: "TextEdit" } })
+    assert.match(body(launch), /stateId: state-101/, body(launch))
+    assert.match(body(launch), /\[AXButton\] OK/)
+
+    const pressed = await client.callTool({ name: "computer_press", arguments: { name: "Send" } })
+    assert.notEqual(pressed.isError, true, body(pressed))
+    assert.equal(JSON.parse(body(pressed)).pressed.ref, "e5")
+
+    const missing = await client.callTool({ name: "computer_press", arguments: { name: "Nothing like this" } })
+    assert.equal(missing.isError, true)
+
+    fs.writeFileSync(helperLog, "")
+    const filled = await client.callTool({
+      name: "computer_type",
+      arguments: { texts: ["IATA", "ICAO", "SIN", "WSSS"], targetPID: 101 },
+    })
+    assert.notEqual(filled.isError, true, body(filled))
+    const sent = fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.deepEqual(sent.filter((entry) => entry.method === "type_text").map((entry) => entry.params.text), ["IATA", "ICAO", "SIN", "WSSS"])
+    assert.equal(sent.filter((entry) => entry.method === "press_key" && entry.params.key === "tab").length, 3)
+    const status = JSON.parse(body(await client.callTool({ name: "computer_status", arguments: {} })))
+    assert.equal(status.stepsUsed, 3, "launch + press + one call for all four values")
+  })
+})

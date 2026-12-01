@@ -15,6 +15,7 @@ import {
   checkAccess,
   clearStaleSession,
   grantAccess,
+  setTask,
   revokeSession,
 } from "./index.ts"
 
@@ -45,7 +46,7 @@ const apps = (arg("apps") ?? "")
   .map((app) => app.trim())
   .filter(Boolean)
 if (apps.length === 0) {
-  console.error("Usage: src/policy/cli.ts --session <id> --apps <App1,App2> [--minutes 30] [--yes]")
+  console.error("Usage: src/policy/cli.ts --session <id> --apps <App1,App2> [--task <your request>] [--minutes 30] [--yes]")
   console.error("       src/policy/cli.ts --session <id> --release")
   process.exit(1)
 }
@@ -60,12 +61,16 @@ if (check.lock && check.lock.sessionID !== sessionID) {
   console.error(`Screen is held by session ${check.lock.sessionID}. Release it first.`)
   process.exit(1)
 }
+const task = arg("task")
 if (check.missing.length === 0) {
+  // The user runs this command themselves, so a new --task is theirs.
+  if (task) setTask(sessionID, task)
   console.log("Already approved for this session:", apps.join(", "))
   process.exit(0)
 }
 
 console.log(`Allow computer use to control: ${check.missing.join(", ")}`)
+if (task) console.log(`Task: ${task}`)
 for (const warning of check.warnings) console.log(`WARNING: ${warning}`)
 
 let approved = process.argv.includes("--yes")
@@ -87,7 +92,7 @@ if (!approved) {
 console.log(
   JSON.stringify(
     grantAccess(
-      { sessionID, apps, extras, approvedVia: process.argv.includes("--yes") ? "cli_yes_flag" : "cli_prompt" },
+      { sessionID, apps, extras, task, approvedVia: process.argv.includes("--yes") ? "cli_yes_flag" : "cli_prompt" },
       { pid: 0, ttlMs: minutes * 60_000 },
     ),
     null,

@@ -27,6 +27,32 @@ let stopped = false
 const status = () => ({ available: true, armed, stopped })
 const out = (object) => process.stdout.write(`${JSON.stringify(object)}\n`)
 
+// A fake Notes window with a planted secret and private text (shield tests).
+const SECRET_KEY = "sk-proj-Abc123XyZ987secretKEYvalue00"
+const notesSelected = process.env.FAKE_NOTES_SELECTED
+// The editor shows the selected note: "Server keys" when n5 is selected, else "Groceries".
+const notesBody =
+  notesSelected === "n5"
+    ? `Server keys\nprod: ${SECRET_KEY}\ndentist at 5`
+    : `Groceries\nmilk, eggs, dentist at 5\napi key: ${SECRET_KEY}\nWSSS`
+const notesNodes = () => [
+  { ref: "n4a", role: "AXStaticText", value: "Groceries" },
+  { ref: "n4b", role: "AXStaticText", value: "milk, eggs, dentist at 5" },
+  { ref: "n4", role: "AXRow", children: ["n4a", "n4b"], ...(notesSelected === "n4" ? { selected: true } : {}) },
+  { ref: "n5a", role: "AXStaticText", value: "Server keys" },
+  { ref: "n5b", role: "AXStaticText", value: SECRET_KEY },
+  { ref: "n5", role: "AXRow", children: ["n5a", "n5b"], ...(notesSelected === "n5" ? { selected: true } : {}) },
+  { ref: "n3", role: "AXTable", children: ["n4", "n5"] },
+  { ref: "n2", role: "AXButton", title: "New Note" },
+  { ref: "n7", role: "AXCheckBox", title: "Pin", value: "1" },
+  { ref: "n8", role: "AXFancyWidget", title: "dentist secrets" },
+  { ref: "n6", role: "AXTextArea", value: notesBody },
+  { ref: "n1", role: "AXWindow", title: "Notes", children: ["n2", "n3", "n7", "n8", "n6"] },
+]
+const ocrLines = ["New Note", "Groceries", SECRET_KEY, "dentist at 5"]
+// FAKE_RETURN_ADDS=1: each Return adds a row to TextEdit, like a list app saving an item.
+const addedRows = []
+
 const handlers = {
   list_apps: () => ({ apps }),
   frontmost_app: () => apps[0],
@@ -44,8 +70,14 @@ const handlers = {
   record_status: () => ({ recording: false }),
   capture_display: () => ({ screenshot: "", frame: { frameId: "frame-1", width: 100, height: 100 } }),
   click: () => ({ ok: true }),
-  press_key: (params) => ({ ok: true, key: params.key }),
-  get_app_state: (params) => ({
+  press_key: (params) => {
+    if (process.env.FAKE_RETURN_ADDS && params.key === "return") {
+      addedRows.push({ ref: `r${addedRows.length + 1}`, role: "AXButton", title: `Item ${addedRows.length + 1}` })
+    }
+    return { ok: true, key: params.key }
+  },
+  get_app_state: (params) => params.pid === 102 ? { stateId: "state-102", roots: ["n1"], nodes: notesNodes() } : ({
+    ...(params.includeScreenshot ? { screenshot: "iVBORw0KGgo=", frame: { frameId: "frame-2", width: 10, height: 10 } } : {}),
     stateId: `state-${params.pid}`,
     roots: params.pid === 101 ? ["e1"] : [],
     nodes:
@@ -58,7 +90,8 @@ const handlers = {
             { ref: "e7", role: "AXLink", title: "Click here" },
             { ref: "e6", role: "AXWebArea", children: ["e7"] },
             { ref: "e8", role: "AXButton", title: "Buy Now" },
-            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8"] },
+            ...addedRows,
+            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...addedRows.map((row) => row.ref)] },
           ]
         : [],
   }),
@@ -67,7 +100,20 @@ const handlers = {
     return { ok: true, ref: params.ref }
   },
   click_ref: (params) => ({ clicked: true, ref: params.ref }),
-  list_windows: () => ({ windows: [{ windowId: 1, pid: 101, owner: "TextEdit", title: "Untitled" }] }),
+  ocr: () => ({ text: ocrLines }),
+  find_text: (params) => ({
+    matches: ocrLines
+      .filter((line) => line.toLowerCase().includes(String(params.query).toLowerCase()))
+      .map((line) => ({ text: line, x: 10, y: 10, width: 5, height: 5, confidence: 1, frameId: params.frameId })),
+  }),
+  clipboard_read: () => ({ text: `password: ${SECRET_KEY}`, length: 46 }),
+  element_text: (params) => ({ ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }),
+  list_windows: () => ({
+    windows: [
+      { windowId: 1, pid: 101, owner: "TextEdit", title: "Untitled" },
+      { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
+    ],
+  }),
   launch_app: (params) => ({ launched: params.identifier }),
   type_text: (params) => {
     if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })

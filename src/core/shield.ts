@@ -1,0 +1,474 @@
+/**
+ * What the model may see. Observation is structural by default: refs, roles and the names of
+ * controls, never the text people write. Text is released only when the user's own task asks to
+ * read a named item, and then capped and filtered for secrets.
+ *
+ * The rules use macOS accessibility roles and fixed secret patterns only: no app, page or site
+ * names. An unknown role keeps its ref and role and loses its text (fail closed). Screenshots are
+ * handled in the helper, which blacks out all text before an image is encoded.
+ */
+
+export const HIDDEN = "[text]"
+export const SECRET = "[hidden: looks like a secret]"
+
+// ---------------------------------------------------------------------------
+// Secret patterns (fixed, app-independent)
+// ---------------------------------------------------------------------------
+
+const KEY_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[^"]*?(?:-----END [A-Z ]*PRIVATE KEY-----|(?=")|$)/g,
+  /\b(?:sk|pk|rk)-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}/g, // OpenAI, Anthropic, Stripe
+  /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, // AWS access key id
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g, // Slack
+  /\bAIza[A-Za-z0-9_-]{30,}/g, // Google
+  /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab
+  /\bnpm_[A-Za-z0-9]{30,}/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
+]
+
+/** "password: x", "api key = x", "pin is 1234": the value after a secret label. The value stops
+ *  at quotes and commas, so masking a JSON line keeps it valid JSON. */
+const LABELLED =
+  /\b(pass(?:word|code|phrase)?|pwd|pin|otp|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|client[ _-]?secret|cvv|cvc|security code)\b(\s*(?:is\s+|[=:])\s*)([A-Za-z0-9][^\s"',;{}[\]]{2,})/gi
+
+// Not after a decimal point or another digit: "672.6097413016486" is a coordinate, not a card.
+const CARD = /(?<![\d.])\b(?:\d[ -]?){13,19}\b/g
+const LONG_TOKEN = /[A-Za-z0-9_+=-]{24,}/g
+const ID_FIELD = /"[A-Za-z]*(?:ID|Id|id)"\s*:\s*"$/
+
+function luhn(digits: string): boolean {
+  let sum = 0
+  let double = false
+  for (let index = digits.length - 1; index >= 0; index--) {
+    let digit = Number(digits[index])
+    if (double) {
+      digit *= 2
+      if (digit > 9) digit -= 9
+    }
+    sum += digit
+    double = !double
+  }
+  return sum % 10 === 0
+}
+
+/** Random-looking: upper, lower and digits mixed, and varied. UUIDs and hex hashes stay. */
+function looksRandom(token: string): boolean {
+  if (!/[a-z]/.test(token) || !/[A-Z]/.test(token) || !/\d/.test(token)) return false
+  const counts = new Map<string, number>()
+  for (const char of token) counts.set(char, (counts.get(char) ?? 0) + 1)
+  let entropy = 0
+  for (const count of counts.values()) {
+    const share = count / token.length
+    entropy -= share * Math.log2(share)
+  }
+  return entropy >= 3.5
+}
+
+/** 12 or more short lowercase words in a row: the shape of a wallet recovery phrase. */
+const PHRASE = /\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/g
+const PHRASE_HINT = /\b(seed|recovery|mnemonic|wallet|secret)\b/i
+
+export function maskSecrets(text: string): string {
+  if (!text) return text
+  let out = text
+  for (const pattern of KEY_PATTERNS) out = out.replace(pattern, SECRET)
+  out = out.replace(LABELLED, (_match, label: string, gap: string) => `${label}${gap}${SECRET}`)
+  out = out.replace(CARD, (match) => {
+    const digits = match.replace(/\D/g, "")
+    return digits.length >= 13 && digits.length <= 19 && luhn(digits) ? SECRET : match
+  })
+  // Values of id fields ("sessionID": "ses_…") are identifiers, not secrets. Known key formats
+  // above still apply to them.
+  out = out.replace(LONG_TOKEN, (match, offset: number, whole: string) =>
+    looksRandom(match) && !ID_FIELD.test(whole.slice(Math.max(0, offset - 40), offset)) ? SECRET : match,
+  )
+  if (PHRASE_HINT.test(out.replaceAll(SECRET, ""))) out = out.replace(PHRASE, SECRET)
+  return out
+}
+
+function cap(text: string, max: number): string {
+  const masked = maskSecrets(text)
+  return masked.length > max ? `${masked.slice(0, max)}…` : masked
+}
+
+// ---------------------------------------------------------------------------
+// Task scope: from the user's own words, no dialog
+// ---------------------------------------------------------------------------
+
+export type ScopeKind = "read" | "open" | "create" | "none"
+export interface Scope {
+  kind: ScopeKind
+  /** Lower-case names of the items the task names. */
+  targets: string[]
+}
+
+const READ_VERBS = /\b(read|summari[sz]e|summary|find|search|look\s+up|extract|quote|what\s+(?:does|do|is|are|was)|tell\s+me|list\s+(?:the|all|my))\b/i
+const OPEN_VERBS = /\b(open|edit|update|change|append|rename|move|delete|remove|go\s+to|show)\b/i
+const CREATE_VERBS = /\b(create|make|new|insert|fill|add|write|type|set|compose|draft|resize|turn|enable|disable)\b/i
+const KIND_NOUNS = "note|notes|document|doc|file|email|e-mail|message|list|reminder|page|event|folder|sheet|spreadsheet|presentation|chat"
+
+export function taskScope(task: string | undefined): Scope {
+  const words = (task ?? "").trim()
+  if (!words) return { kind: "none", targets: [] }
+  const kind: ScopeKind = READ_VERBS.test(words)
+    ? "read"
+    : OPEN_VERBS.test(words)
+      ? "open"
+      : CREATE_VERBS.test(words)
+        ? "create"
+        : "none"
+  const targets = new Set<string>()
+  const add = (value: string | undefined) => {
+    const clean = value?.trim().replace(/^(?:the|my|a|an)\s+/i, "").replace(/[.,;:!?]+$/, "").toLowerCase()
+    if (clean && clean.length >= 2 && clean.length <= 80) targets.add(clean)
+  }
+  for (const match of words.matchAll(/["“”'‘’]([^"“”‘’']{2,80})["“”'‘’]/g)) add(match[1])
+  for (const match of words.matchAll(/\b(?:named|called|titled)\s+([^,.;:!?\n]{2,60}?)(?=\s+(?:and|in|from|to|with|on)\b|[,.;:!?\n]|$)/gi)) {
+    add(match[1])
+  }
+  const nounBefore = new RegExp(String.raw`\b(?:the|my|a|an)\s+([\w' -]{2,40}?)\s+(?:${KIND_NOUNS})\b`, "gi")
+  for (const match of words.matchAll(nounBefore)) add(match[1])
+  return { kind, targets: [...targets] }
+}
+
+/** Words that say what kind of thing it is, not which one ("the TODO text file" is "TODO.txt"). */
+const KIND_WORDS = new Set(["text", "file", "document", "doc", "note", "image", "picture", "photo", "folder", "list", "email", "message"])
+
+export function mentionsTarget(text: string | undefined, scope: Scope): boolean {
+  if (!text) return false
+  const lower = text.toLowerCase()
+  return scope.targets.some((target) => {
+    if (lower.includes(target)) return true
+    // Every distinctive word of the target appears in the label: "black svg" matches "black.svg".
+    const words = target.split(/[^a-z0-9]+/).filter((word) => word.length >= 2 && !KIND_WORDS.has(word))
+    return words.length > 0 && words.every((word) => lower.includes(word))
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Skeleton: the accessibility tree without people's text
+// ---------------------------------------------------------------------------
+
+export interface AXNode {
+  ref: string
+  role: string
+  subrole?: string
+  title?: string
+  description?: string
+  value?: string
+  children?: string[]
+  [key: string]: unknown
+}
+
+/** Their subtree is what people wrote: documents, notes, web pages, message bodies. */
+const CONTENT_ROOTS = new Set(["AXTextArea", "AXWebArea"])
+/** Their value is what people typed. */
+const TYPED_VALUE = new Set(["AXTextField", "AXComboBox", "AXSearchField", "AXSecureTextField"])
+/** Controls and containers: their names are the app's own labels. */
+const STRUCTURAL = new Set([
+  "AXApplication", "AXWindow", "AXSheet", "AXDialog", "AXDrawer", "AXPopover", "AXGroup", "AXSplitGroup",
+  "AXSplitter", "AXScrollArea", "AXScrollBar", "AXToolbar", "AXTabGroup", "AXTab", "AXButton",
+  "AXRadioButton", "AXRadioGroup", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXMenu", "AXMenuBar",
+  "AXMenuBarItem", "AXMenuItem", "AXList", "AXOutline", "AXTable", "AXBrowser", "AXColumn", "AXRow",
+  "AXCell", "AXDisclosureTriangle", "AXSlider", "AXIncrementor", "AXStepper", "AXValueIndicator",
+  "AXProgressIndicator", "AXBusyIndicator", "AXLevelIndicator", "AXRelevanceIndicator", "AXColorWell",
+  "AXImage", "AXHeading", "AXLink", "AXStaticText", "AXLayoutArea", "AXLayoutItem", "AXHandle",
+  "AXGrowArea", "AXRuler", "AXSegmentedControl", "AXDockItem", "AXDateField", "AXTimeField",
+  ...TYPED_VALUE,
+])
+/** Their value is a state (on/off, a number, a choice), not writing. */
+const STATE_VALUE = new Set([
+  "AXCheckBox", "AXRadioButton", "AXSlider", "AXIncrementor", "AXStepper", "AXPopUpButton",
+  "AXValueIndicator", "AXProgressIndicator", "AXLevelIndicator", "AXTab", "AXDisclosureTriangle",
+  "AXMenuButton", "AXColorWell", "AXSegmentedControl", "AXDateField", "AXTimeField",
+])
+/** A list row's first label is its name; later labels are previews, dates, snippets. */
+const ROW_ROLES = new Set(["AXRow", "AXCell", "AXOutlineRow"])
+/** Lists of people's own items: notes, emails, files, reminders, messages. Their rows stay
+ *  nameless and closed unless the task names the item. An outline is navigation (a sidebar). */
+const ITEM_LISTS = new Set(["AXTable", "AXList", "AXBrowser"])
+const NAVIGATION_LISTS = new Set(["AXOutline"])
+
+/** From an element's role and its parents' roles (nearest first): is it one of the user's
+ *  items in a list (or the list itself)? Rows inside a document are content, handled elsewhere. */
+export function isListItem(role: string | undefined, ancestors: string[] | undefined): boolean {
+  const chain = [role ?? "", ...(ancestors ?? [])]
+  if (chain.some((entry) => CONTENT_ROOTS.has(entry))) return false
+  const list = chain.find((entry) => ITEM_LISTS.has(entry) || NAVIGATION_LISTS.has(entry))
+  return !!list && ITEM_LISTS.has(list)
+}
+
+/** An item may be shown and touched when it is empty (a new item), named by the task, or holds
+ *  text the agent typed itself. */
+export function itemAllowed(label: string | undefined, scope: Scope, typed?: (text: string) => boolean): boolean {
+  const clean = label?.trim()
+  return !clean || mentionsTarget(clean, scope) || !!typed?.(clean)
+}
+
+function rowInItemList(row: string, byRef: Map<string, AXNode>, parentOf: Map<string, string>): boolean {
+  let current = parentOf.get(row)
+  for (let hops = 0; current && hops < 16; hops++) {
+    const node = byRef.get(current)
+    if (node && ITEM_LISTS.has(node.role)) return true
+    if (node && (NAVIGATION_LISTS.has(node.role) || CONTENT_ROOTS.has(node.role))) return false
+    current = parentOf.get(current)
+  }
+  return false
+}
+
+const hide = (value: string | undefined) => (value ? HIDDEN : value)
+
+export function isContentRole(role: string): boolean {
+  return CONTENT_ROOTS.has(role)
+}
+
+/** Parent of each ref, for ancestor checks. */
+export function parents(nodes: AXNode[]): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const node of nodes) for (const child of node.children ?? []) map.set(child, node.ref)
+  return map
+}
+
+/** True when the node or an ancestor holds people's writing. */
+export function insideContent(ref: string, byRef: Map<string, AXNode>, parentOf: Map<string, string>): boolean {
+  let current: string | undefined = ref
+  for (let hops = 0; current && hops < 64; hops++) {
+    const node = byRef.get(current)
+    if (node && CONTENT_ROOTS.has(node.role)) return true
+    current = parentOf.get(current)
+  }
+  return false
+}
+
+function nearestRow(ref: string, byRef: Map<string, AXNode>, parentOf: Map<string, string>): string | undefined {
+  let current = parentOf.get(ref)
+  for (let hops = 0; current && hops < 8; hops++) {
+    const node = byRef.get(current)
+    if (node && (ROW_ROLES.has(node.role) || ROW_ROLES.has(node.subrole ?? ""))) return current
+    current = parentOf.get(current)
+  }
+  return undefined
+}
+
+/**
+ * The tree the model sees. Keeps refs, roles, states and the app's own labels; replaces
+ * people's text with [text]. Labels that name the task's target stay visible so the agent can
+ * find it. Every kept string is capped and filtered for secrets.
+ */
+export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean): T[] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node as AXNode]))
+  const parentOf = parents(nodes)
+  const rowLabelUsed = new Set<string>()
+  // Children are listed before parents in the helper's output; walk in tree order for rows.
+  const order = treeOrder(nodes)
+  const out = new Map<string, T>()
+  for (const node of order) {
+    const copy = { ...node } as T
+    const content = insideContent(node.ref, byRef, parentOf)
+    const known = STRUCTURAL.has(node.role) || CONTENT_ROOTS.has(node.role)
+    if (content || !known) {
+      copy.title = hide(node.title)
+      copy.description = hide(node.description)
+      copy.value = hide(node.value)
+    } else {
+      copy.title = node.title ? cap(node.title, 80) : node.title
+      copy.description = node.description ? cap(node.description, 80) : node.description
+      if (TYPED_VALUE.has(node.role) || node.subrole === "AXSecureTextField") {
+        copy.value = hide(node.value)
+      } else if (STATE_VALUE.has(node.role)) {
+        copy.value = node.value ? cap(node.value, 40) : node.value
+      } else if (node.role === "AXStaticText") {
+        const row = nearestRow(node.ref, byRef, parentOf)
+        const first = row ? !rowLabelUsed.has(row) : true
+        if (row && node.value) rowLabelUsed.add(row)
+        // In a list of the user's items, even the name stays hidden unless the task names it.
+        const item = row ? rowInItemList(row, byRef, parentOf) : false
+        const shown = item ? itemAllowed(node.value, scope, typed) : first || mentionsTarget(node.value, scope)
+        copy.value = node.value && shown ? cap(node.value, 60) : hide(node.value)
+      } else {
+        copy.value = hide(node.value)
+      }
+      // A row's own name, in a list of the user's items.
+      const ownRow = ROW_ROLES.has(node.role) ? node.ref : nearestRow(node.ref, byRef, parentOf)
+      if (node.role !== "AXStaticText" && ownRow && rowInItemList(ownRow, byRef, parentOf)) {
+        if (!itemAllowed(node.title, scope, typed)) copy.title = hide(node.title)
+        if (!itemAllowed(node.description, scope, typed)) copy.description = hide(node.description)
+      }
+    }
+    for (const key of ["title", "description", "value"] as const) if (copy[key] === undefined) delete copy[key]
+    out.set(node.ref, copy)
+  }
+  return nodes.map((node) => out.get(node.ref) ?? node)
+}
+
+function treeOrder<T extends AXNode>(nodes: T[]): T[] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const childRefs = new Set(nodes.flatMap((node) => node.children ?? []))
+  const roots = nodes.filter((node) => !childRefs.has(node.ref))
+  const ordered: T[] = []
+  const seen = new Set<string>()
+  const visit = (node: T) => {
+    if (seen.has(node.ref)) return
+    seen.add(node.ref)
+    ordered.push(node)
+    for (const child of node.children ?? []) {
+      const next = byRef.get(child)
+      if (next) visit(next)
+    }
+  }
+  roots.forEach(visit)
+  for (const node of nodes) if (!seen.has(node.ref)) visit(node)
+  return ordered
+}
+
+// ---------------------------------------------------------------------------
+// Target checks: reads and input go only to the item the task names
+// ---------------------------------------------------------------------------
+
+/** The named item is open: a selected row, the window, or a document starts with its name. */
+export function targetOpen(nodes: AXNode[], scope: Scope): boolean {
+  if (scope.targets.length === 0) return false
+  return nodes.some((node) => {
+    if (node.selected === true && (mentionsTarget(node.title, scope) || mentionsTarget(node.value, scope))) return true
+    if (node.role === "AXWindow" && mentionsTarget(node.title, scope)) return true
+    if (CONTENT_ROOTS.has(node.role) && mentionsTarget(node.value?.split("\n")[0], scope)) return true
+    return false
+  }) || selectedRowNames(nodes).some((name) => mentionsTarget(name, scope))
+}
+
+/** Names inside selected rows (a row's label is often a child static text). */
+function selectedRowNames(nodes: AXNode[]): string[] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const names: string[] = []
+  const collect = (ref: string, depth: number) => {
+    const node = byRef.get(ref)
+    if (!node || depth > 4) return
+    for (const value of [node.title, node.value]) if (value) names.push(value)
+    for (const child of node.children ?? []) collect(child, depth + 1)
+  }
+  for (const node of nodes) if (node.selected === true && ROW_ROLES.has(node.role)) collect(node.ref, 0)
+  return names
+}
+
+/** May the model read this element's text? Only for a read task, only on its named item. */
+export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: true } | { ok: false; reason: string } {
+  if (scope.kind !== "read") {
+    return {
+      ok: false,
+      reason:
+        "This task does not ask to read anything, so text stays hidden. Work from refs, roles and control names. If the user wants something read, they say so in their request.",
+    }
+  }
+  if (scope.targets.length === 0) {
+    return {
+      ok: false,
+      reason:
+        "The task does not name what to read, so nothing is read. Tell the user to name the note, document or file (for example in quotes).",
+    }
+  }
+  const node = nodes.find((entry) => entry.ref === ref)
+  if (!node) return { ok: false, reason: `Unknown ref ${ref} in this observation.` }
+  if (node.subrole === "AXSecureTextField") return { ok: false, reason: "Password fields are never read." }
+  if (mentionsTarget(node.title, scope) || mentionsTarget(node.value?.split("\n")[0], scope) || targetOpen(nodes, scope)) {
+    return { ok: true }
+  }
+  return {
+    ok: false,
+    reason: `Open ${scope.targets.map((target) => `"${target}"`).join(" or ")} first: text is read only from the item the task names.`,
+  }
+}
+
+/** May input go here? Typing and editing content stay on the named item for open/read tasks. */
+export function inputAllowed(nodes: AXNode[] | undefined, scope: Scope): { ok: true } | { ok: false; reason: string } {
+  if ((scope.kind !== "open" && scope.kind !== "read") || scope.targets.length === 0 || !nodes) return { ok: true }
+  if (targetOpen(nodes, scope)) return { ok: true }
+  return {
+    ok: false,
+    reason: `The task names ${scope.targets.map((target) => `"${target}"`).join(" or ")}. Open it first (click its row or search for it); typing goes only to the item the task names.`,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Other observation results
+// ---------------------------------------------------------------------------
+
+/** OCR words are never returned: only where text is, so the agent can still aim. */
+export function shieldOcr(result: { text?: string[]; [key: string]: unknown }) {
+  const lines = result.text ?? []
+  return { ...result, text: lines.map(() => HIDDEN), lines: lines.length }
+}
+
+/** A match only echoes what the agent asked for; the rest of the line is hidden. */
+export function shieldMatches<T extends { text?: string }>(matches: T[], query: string): T[] {
+  return matches.map((match) => ({ ...match, text: query }))
+}
+
+export function shieldWindowTitle(title: string | undefined): string | undefined {
+  return title ? cap(title, 80) : title
+}
+
+/** Results from the helper, as the model receives them (tools and batch steps). */
+export function shieldResult(method: string, result: unknown, scope: Scope): unknown {
+  if (!result || typeof result !== "object") return result
+  const value = result as Record<string, unknown>
+  switch (method) {
+    case "get_app_state": {
+      const { screenshot: _image, ...rest } = value
+      return {
+        ...rest,
+        nodes: skeletonNodes((value.nodes as AXNode[]) ?? [], scope),
+        ...(value.screenshot ? { screenshot: "[use computer_screenshot to see the screen]" } : {}),
+      }
+    }
+    case "ocr":
+      return shieldOcr(value as { text?: string[] })
+    case "find_text":
+      return { ...value, matches: shieldMatches((value.matches as Array<{ text?: string }>) ?? [], "") }
+    case "element_at_point":
+    case "focused_element": {
+      const role = String(value.role ?? "")
+      const typed = TYPED_VALUE.has(role) || CONTENT_ROOTS.has(role) || (value.ancestors as string[] | undefined)?.some((entry) => CONTENT_ROOTS.has(entry))
+      return {
+        ...value,
+        title: typed ? hide(value.title as string) : shieldWindowTitle(value.title as string),
+        description: typed ? hide(value.description as string) : shieldWindowTitle(value.description as string),
+        value: STATE_VALUE.has(role) ? shieldWindowTitle(value.value as string) : hide(value.value as string),
+      }
+    }
+    case "clipboard_read":
+      return { length: value.length, text: hide(value.text as string) }
+    case "list_windows":
+      return {
+        ...value,
+        windows: ((value.windows as Array<Record<string, unknown>>) ?? []).map((window) => ({
+          ...window,
+          title: shieldWindowTitle(window.title as string),
+        })),
+      }
+    case "element_text":
+      return { ref: value.ref, text: HIDDEN }
+    case "capture_display":
+    case "capture_window":
+    case "zoom":
+    case "grid": {
+      // Images reach the model only as image blocks from the tools, never inside JSON text.
+      const { screenshot: _image, ...rest } = value
+      return rest
+    }
+    default:
+      return result
+  }
+}
+
+/** Last line of defence on everything returned to the model: no secret leaves as text. */
+export function shieldContent<T>(response: T): T {
+  const blocks = (response as { content?: Array<{ type: string; text?: string }> })?.content
+  if (!Array.isArray(blocks)) return response
+  for (const block of blocks) {
+    if (block.type === "text" && typeof block.text === "string") block.text = maskSecrets(block.text)
+  }
+  return response
+}

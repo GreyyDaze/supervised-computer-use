@@ -13,10 +13,6 @@ struct WindowInfo {
     let height: Double
 }
 
-private func number(_ value: Any?) -> Double? {
-    (value as? NSNumber)?.doubleValue
-}
-
 func listWindows() -> [WindowInfo] {
     let raw = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements],
@@ -74,19 +70,19 @@ func captureWindow(
     let centerY = window.y + window.height / 2
     let displays = listDisplays()
     let display = displays.first { info in
-        let x = info["originX"] as? Double ?? 0
-        let y = info["originY"] as? Double ?? 0
-        let width = info["pointWidth"] as? Double ?? 0
-        let height = info["pointHeight"] as? Double ?? 0
+        let x = number(info["originX"]) ?? 0
+        let y = number(info["originY"]) ?? 0
+        let width = number(info["pointWidth"]) ?? 0
+        let height = number(info["pointHeight"]) ?? 0
         return centerX >= x && centerX <= x + width && centerY >= y && centerY <= y + height
     } ?? displays.first
     guard let display else { throw CUError.failed("No display available.") }
 
     let displayID = display["displayId"] as? CGDirectDisplayID ?? CGMainDisplayID()
     let full = try maskedDisplayImage(displayID)
-    let originX = display["originX"] as? Double ?? 0
-    let originY = display["originY"] as? Double ?? 0
-    let pointWidth = display["pointWidth"] as? Double ?? Double(full.width)
+    let originX = number(display["originX"]) ?? 0
+    let originY = number(display["originY"]) ?? 0
+    let pointWidth = number(display["pointWidth"]) ?? Double(full.width)
     let pixelsPerPoint = pointWidth > 0 ? Double(full.width) / pointWidth : 1
 
     let cropX = max(0, Int(((window.x - originX) * pixelsPerPoint).rounded()))
@@ -109,22 +105,7 @@ func captureWindow(
         outHeight = max(1, Int((Double(cropHeight) * scale).rounded()))
     }
 
-    let bitmap: NSBitmapImageRep
-    if outWidth == cropWidth && outHeight == cropHeight {
-        bitmap = NSBitmapImageRep(cgImage: cropped)
-    } else {
-        guard let resized = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: outWidth, pixelsHigh: outHeight,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { throw CUError.failed("Could not allocate window bitmap.") }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: resized)
-        NSImage(cgImage: cropped, size: NSSize(width: outWidth, height: outHeight))
-            .draw(in: NSRect(x: 0, y: 0, width: outWidth, height: outHeight))
-        NSGraphicsContext.restoreGraphicsState()
-        bitmap = resized
-    }
+    let bitmap = try redactedBitmap(cropped, width: outWidth, height: outHeight)
     guard let png = bitmap.representation(using: .png, properties: [:]) else {
         throw CUError.failed("Could not encode window PNG.")
     }

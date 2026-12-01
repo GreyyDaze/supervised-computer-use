@@ -53,7 +53,7 @@ test("a wait that polls many times uses one step of the budget", async () => {
   await withServer(["TextEdit"], { COMPUTER_USE_MAX_STEPS: "3" }, async (client) => {
     const wait = await client.callTool({
       name: "computer_wait_for_window",
-      arguments: { titleContains: "never there", timeoutMs: 400, intervalMs: 10 },
+      arguments: { titleContains: "never there", timeoutMs: 1500, intervalMs: 10 },
     })
     assert.notEqual(wait.isError, true, body(wait))
     assert.match(body(wait), /"found": false/)

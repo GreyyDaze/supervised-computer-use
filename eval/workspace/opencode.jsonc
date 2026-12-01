@@ -9,6 +9,15 @@
     { "action": "computer_core_*", "resource": "*", "effect": "deny" },
     // OpenCode 2.x action names: "shell" (not "bash"); "edit" also covers write and patch.
     { "action": "shell", "resource": "*", "effect": "deny" },
-    { "action": "edit", "resource": "*", "effect": "deny" }
+    { "action": "edit", "resource": "*", "effect": "deny" },
+    // Reading and searching files is denied too: this folder sits inside the repo, next to the
+    // task setup (eval/task.sh) that holds the answers. The agent must use the apps.
+    { "action": "read", "resource": "*", "effect": "deny" },
+    { "action": "glob", "resource": "*", "effect": "deny" },
+    { "action": "grep", "resource": "*", "effect": "deny" },
+    { "action": "list", "resource": "*", "effect": "deny" },
+    { "action": "external_directory", "resource": "*", "effect": "deny" },
+    { "action": "webfetch", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" }
   ]
 }

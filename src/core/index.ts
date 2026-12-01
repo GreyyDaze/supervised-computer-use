@@ -51,22 +51,90 @@ import {
   type Policy,
 } from "./security.ts"
 import { revokeSession } from "../policy/index.ts"
+import {
+  HIDDEN,
+  maskSecrets,
+  readAllowed,
+  inputAllowed,
+  isListItem,
+  itemAllowed,
+  shieldContent,
+  shieldMatches,
+  shieldOcr,
+  shieldResult,
+  skeletonNodes,
+  taskScope,
+  type Scope,
+} from "./shield.ts"
 import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, type GateTarget } from "./gate.ts"
 
 const bridge = new NativeBridge()
 const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
+// One choke point: every tool result passes the secret filter on its way to the model.
+{
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown
+  ;(server as unknown as { registerTool: (...args: any[]) => unknown }).registerTool = (
+    name: unknown,
+    config: unknown,
+    handler: (...args: unknown[]) => unknown,
+  ) => register(name, config, async (...args: unknown[]) => shieldContent(await handler(...args)))
+}
+/** What the user's own request allows the model to read (src/core/shield.ts). */
+function currentScope(): Scope {
+  return taskScope(loadPolicy().task)
+}
+/** Text the agent typed itself this session: checks against it reveal nothing new. */
+const typedTexts = new Set<string>()
+/** Raw trees by stateId, for target checks and scoped reads. Never sent to the model. */
+const rawStates = new Map<string, TreeNode[]>()
+function typedByAgent(needle: string | undefined): boolean {
+  const lower = needle?.toLowerCase().trim()
+  return !!lower && [...typedTexts].some((typed) => typed.includes(lower))
+}
 
 const maxSteps = Number(process.env.COMPUTER_USE_MAX_STEPS ?? 40)
 const timeoutMs = Number(process.env.COMPUTER_USE_TIMEOUT_MS ?? 300_000)
 const sessionBudget = new SessionBudget(maxSteps, timeoutMs)
 /** Inside a wait tool, its polls are free: the wait itself was charged once. */
 const insideWait = new AsyncLocalStorage<true>()
-/** Charge one step for a wait tool, then run its polls without charging each one. */
-function asOneStep<T>(run: () => Promise<T>): Promise<T> {
-  sessionBudget.check()
-  return insideWait.run(true, run)
-}
 const watchdog = new Watchdog()
+/** Which task the budget belongs to. A new task (a new user message, a new approval with a task,
+ *  or the user's reset command) changes it, and only then does a new budget start. The model
+ *  cannot change it: no tool of its own writes the task file. */
+let budgetKey: string | undefined
+function chargeStep(): void {
+  const policy = loadPolicy()
+  const key = `${policy.sessionID ?? ""}|${policy.taskAt ?? ""}`
+  if (key !== budgetKey) {
+    if (budgetKey !== undefined) auditCore({ kind: "new_budget", sessionID: policy.sessionID })
+    budgetKey = key
+    sessionBudget.reset()
+    watchdog.reset()
+  }
+  sessionBudget.check()
+}
+/** Time spent waiting for the user's answer: not charged to the budget. */
+let humanWaitMs = 0
+async function timedAskHuman(...args: Parameters<typeof askHuman>): ReturnType<typeof askHuman> {
+  const started = Date.now()
+  try {
+    return await askHuman(...args)
+  } finally {
+    humanWaitMs += Date.now() - started
+  }
+}
+/** Charge one step for a wait tool, then run its polls without charging each one. Its whole
+ *  run time counts as computer time. */
+async function asOneStep<T>(run: () => Promise<T>): Promise<T> {
+  chargeStep()
+  const started = Date.now()
+  const humanBefore = humanWaitMs
+  try {
+    return await insideWait.run(true, run)
+  } finally {
+    sessionBudget.addTime(Date.now() - started - (humanWaitMs - humanBefore))
+  }
+}
 let lastAction: { method: string; params: Record<string, unknown> } | undefined
 
 // stateId -> pid of the app the AX snapshot belongs to. AX actions act on that
@@ -393,15 +461,27 @@ async function clickInFrontWhenPossible(
   return rest
 }
 
+/** The budget counts only the time computer tools run, not the model's thinking. */
 async function guardedCallOnce<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
   // While the human answers a dialog or types a secret, nothing runs: no input, no screenshots.
   if (humanBusy) {
     throw new Error(`Paused: ${humanBusy}. Wait for your previous call to return; do not take screenshots or act meanwhile.`)
   }
-  if (!insideWait.getStore()) sessionBudget.check()
-  if (watchdog.stuck) {
+  if (insideWait.getStore()) return guardedCallInner<T>(method, rawParams)
+  chargeStep()
+  const started = Date.now()
+  const humanBefore = humanWaitMs
+  try {
+    return await guardedCallInner<T>(method, rawParams)
+  } finally {
+    sessionBudget.addTime(Date.now() - started - (humanWaitMs - humanBefore))
+  }
+}
+
+async function guardedCallInner<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
+  if (watchdog.blocks(actionSignature(method, rawParams))) {
     throw new Error(
-      "Stuck detected: the same action failed three times in a row. Stop and report progress; do not keep retrying.",
+      "Stuck detected: the same action on the same target failed three times in a row. Try a different element or way, or stop and report progress. computer_reset clears this check.",
     )
   }
 
@@ -427,6 +507,7 @@ async function guardedCallOnce<T>(method: string, rawParams: Record<string, unkn
       throw new Error("stopped_by_user: the user pressed Esc. Ask the user to approve a new session.")
     }
     if (INPUT_METHODS.has(method) || APP_METHODS.has(method)) await beginSession(policy)
+    if (INPUT_METHODS.has(method)) await guardListItems(method, params, policy)
     // Safety gate v2: one decision per input action, from the live screen.
     if (INPUT_METHODS.has(method)) {
       const handled = await gateAction(method, params, targets, inputApp, policy)
@@ -448,6 +529,21 @@ async function guardedCallOnce<T>(method: string, rawParams: Record<string, unkn
       throw new Error(
         `Memory says this target failed before (${blocked.reason}). Use a different label or ref from computer_recall.`,
       )
+    }
+  }
+
+  // Typing goes only to the item the task names (open/edit/read tasks). Typing the item's own
+  // name, to search for it, is allowed.
+  const typed =
+    method === "type_text" ? params.text : method === "ax_action" && params.action === "set_value" ? params.value : undefined
+  if (typeof typed === "string") {
+    const scope = currentScope()
+    const searching = scope.targets.some((target) => typed.toLowerCase().includes(target))
+    const stateId = typeof params.stateId === "string" ? params.stateId : lastStateId
+    const allowed = searching ? ({ ok: true } as const) : inputAllowed(stateId ? rawStates.get(stateId) : undefined, scope)
+    if (!allowed.ok) {
+      auditCore({ kind: "deny", reason: "outside_task_target", method, sessionID: policy.sessionID })
+      throw new Error(allowed.reason)
     }
   }
 
@@ -474,13 +570,19 @@ async function guardedCallOnce<T>(method: string, rawParams: Record<string, unkn
         if (stateApps.size > 100) stateApps.delete(stateApps.keys().next().value ?? "")
         const nodes = (result as { nodes?: unknown }).nodes
         if (Array.isArray(nodes)) {
+          rawStates.set(stateId, nodes as TreeNode[])
+          if (rawStates.size > 20) rawStates.delete(rawStates.keys().next().value ?? "")
           stateRefs.set(stateId, indexRefs(nodes as AXNode[]))
           if (stateRefs.size > 20) stateRefs.delete(stateRefs.keys().next().value ?? "")
         }
       }
     }
     if (INPUT_METHODS.has(method)) lastAction = { method, params: scrubParams(params) }
-    watchdog.record(method, true)
+    if (typeof typed === "string" && typed.trim()) {
+      typedTexts.add(typed.toLowerCase())
+      if (typedTexts.size > 200) typedTexts.delete(typedTexts.values().next().value ?? "")
+    }
+    watchdog.record(actionSignature(method, params), true)
     auditCore({
       kind: "tool",
       method,
@@ -491,7 +593,7 @@ async function guardedCallOnce<T>(method: string, rawParams: Record<string, unkn
     })
     return result
   } catch (error) {
-    watchdog.record(method, false)
+    watchdog.record(actionSignature(method, params), false)
     auditCore({ kind: "error", method, message: error instanceof Error ? error.message : String(error) })
     throw error
   }
@@ -526,6 +628,44 @@ function keyParts(combo: string): { key: string; modifiers: string[] } {
   const parts = combo.toLowerCase().split("+").map((part) => part.trim()).filter(Boolean)
   const key = parts.pop() ?? ""
   return { key, modifiers: parts }
+}
+
+/** The user's own items in lists (notes, emails, files, reminders) stay closed unless the task
+ *  names them. Enforced here for every app and every model: clicks by ref or by position, and
+ *  keys or typing while such an item, or its list, has focus. A new (empty) item, or one holding
+ *  text the agent typed itself, is allowed. */
+const ITEM_REFUSED =
+  "Refused: that is one of the user's own items in a list, and the task does not name it, so it stays closed. Do not open existing items; create a new one, or tell the user to name the item they mean."
+async function guardListItems(method: string, params: Record<string, unknown>, policy: Policy): Promise<void> {
+  const scope = taskScope(policy.task)
+  const refuse = () => {
+    auditCore({ kind: "deny", reason: "unnamed_list_item", method, sessionID: policy.sessionID })
+    throw new Error(ITEM_REFUSED)
+  }
+  if (method === "click_ref" || method === "ax_action") {
+    const info = refTarget(params)
+    if (info && isListItem(info.role, info.ancestors) && !itemAllowed(info.text, scope, typedByAgent)) refuse()
+    return
+  }
+  if (method === "click" || method === "drag") {
+    const x = method === "drag" ? params.x1 : params.x
+    const y = method === "drag" ? params.y1 : params.y
+    const info = await bridge.call<ElementInfo>("element_at_point", { frameId: params.frameId, x, y }).catch(() => undefined)
+    if (info?.found === false || !info?.role) return
+    if (isListItem(info.role, info.ancestors) && !itemAllowed(info.title || info.description || info.value, scope, typedByAgent)) refuse()
+    return
+  }
+  if (method === "type_text" || method === "press_key") {
+    // App commands (cmd+n, cmd+s) are not item navigation.
+    if (method === "press_key" && /\b(cmd|command|ctrl|control|option|alt)\s*\+/i.test(String(params.key ?? ""))) return
+    const info = await bridge.call<ElementInfo>("focused_element").catch(() => undefined)
+    if (!info?.role || info.focused === false) return
+    if (!isListItem(info.role, info.ancestors)) return
+    // Typing into a new item's field (empty, or the agent's own text) is how items are created.
+    const field = info.role === "AXTextField" || info.role === "AXTextArea" || info.role === "AXComboBox"
+    if (field && itemAllowed(info.value || info.title, scope, typedByAgent)) return
+    refuse()
+  }
 }
 
 /** Facts for one action. Reads only what this action needs. */
@@ -622,7 +762,7 @@ async function gateAction(
       // Nothing may capture the screen while the human types: stop any recording first.
       const recording = await bridge.call<{ recording?: boolean }>("record_status").catch(() => undefined)
       if (recording?.recording) await bridge.call("record_stop").catch(() => undefined)
-      const answer = await askHuman(
+      const answer = await timedAskHuman(
         `The agent reached a password or payment field in ${where}. Click into it and type it yourself now, then click Done.\n\nThe agent cannot act or take screenshots until you click Done.`,
         { yes: "Done", no: "Cancel" },
         300,
@@ -638,7 +778,7 @@ async function gateAction(
   humanBusy = "waiting for the user to allow or deny an action"
   try {
     const label = decision.label ? ` "${decision.label}"` : ""
-    const answer = await askHuman(
+    const answer = await timedAskHuman(
       `The agent wants to ${actionText(method, params)}${label} in ${where}.\n` +
         (decision.reversibility === "irreversible" ? "This may not be undoable.\n" : "") +
         "\nAllow this one action?",
@@ -682,6 +822,7 @@ interface TreeNode {
   title?: string
   value?: string
   children?: string[]
+  [key: string]: unknown
 }
 
 function formatTree(nodes: TreeNode[], roots: string[]): string {
@@ -703,9 +844,13 @@ function formatTree(nodes: TreeNode[], roots: string[]): string {
 }
 
 interface Snapshot {
+  /** Raw tree: stays in this process (gate, target checks). Never sent to the model. */
   nodes: TreeNode[]
   roots: string[]
   text: string
+  /** What the model saw: the skeleton. Diffs and text checks use this. */
+  view: TreeNode[]
+  viewText: string
 }
 
 // Snapshots let the server verify what changed after an action without
@@ -756,69 +901,108 @@ server.registerTool(
   },
 )
 
+type ObserveOptions = { maxDepth: number; maxNodes: number; includeScreenshot?: boolean; maxDimension?: number }
+type Observed = {
+  stateId: string
+  tree: string
+  findings: ReturnType<typeof scanText>
+  view: TreeNode[]
+  screenshot?: string
+  frame?: Record<string, unknown>
+}
+/** The latest observation of each app and the depth it used, for the change report after actions. */
+const latestStateByPid = new Map<number, string>()
+let lastObservedPid: number | undefined
+const observeOptionsByPid = new Map<number, ObserveOptions>()
+
+/** A screenshot helps only when the app does not describe its screen: then the element list is
+ *  (almost) empty. Otherwise the list is enough, and text in screenshots is blacked out anyway. */
+const FEW_ELEMENTS = 8
+function describesItsScreen(view: TreeNode[]): boolean {
+  return view.filter((node) => node.role && node.role !== "AXGroup" && node.role !== "AXUnknown").length >= FEW_ELEMENTS
+}
+
+async function observeApp(pid: number, appName: string | undefined, options: ObserveOptions): Promise<Observed> {
+  const result = await guardedCall<{
+    stateId: string
+    nodes: TreeNode[]
+    roots: string[]
+    screenshot?: string
+    frame?: Record<string, unknown>
+  }>("get_app_state", { pid, ...options })
+
+  const appList = await bridge.call<{
+    apps: Array<{ pid: number; name: string; bundleId?: string; version?: string }>
+  }>("list_apps")
+  const appInfo = appList.apps.find((entry) => entry.pid === pid)
+  const appRef: AppRef = {
+    name: appName ?? appInfo?.name ?? `pid-${pid}`,
+    bundleID: appInfo?.bundleId,
+    version: appInfo?.version,
+  }
+  const view = skeletonNodes(result.nodes, currentScope(), typedByAgent)
+  const tree = formatTree(view, result.roots)
+  setObservation(appRef, {
+    axSignature: axSignature(result.nodes),
+    // Only what the model was shown may be remembered.
+    ocrText: view
+      .flatMap((node) => [node.title, node.value])
+      .filter((value): value is string => !!value && value !== HIDDEN)
+      .join(" ")
+      .slice(0, 2000),
+  })
+
+  const findings = scanText(result.nodes.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n"))
+  if (findings.length) auditCore({ kind: "injection", source: "ax", findings })
+  snapshots.set(result.stateId, {
+    nodes: result.nodes,
+    roots: result.roots,
+    text: `${formatTree(result.nodes, result.roots)}\n${result.nodes.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n")}`,
+    view,
+    viewText: tree,
+  })
+  if (snapshots.size > 40) snapshots.delete(snapshots.keys().next().value ?? "")
+  latestStateByPid.set(pid, result.stateId)
+  lastObservedPid = pid
+  observeOptionsByPid.set(pid, { maxDepth: options.maxDepth, maxNodes: options.maxNodes })
+  return { stateId: result.stateId, tree, findings, view, screenshot: result.screenshot, frame: result.frame }
+}
+
 server.registerTool(
   "computer_observe",
   {
     description:
-      "Read an application's accessibility tree. AX-first perception: works without a vision model. Optionally attach a downscaled screenshot with frame metadata.",
+      "Read an application's accessibility tree (refs, roles, control names). A screenshot is attached only when the app does not describe its screen; actions already report what changed, so observe again only when you need the whole screen.",
     inputSchema: {
       pid: z.number().int().optional().describe("Process id of the app. Use this or appName."),
       appName: z.string().optional().describe("App name, e.g. TextEdit. Use this or pid."),
-      maxDepth: z.number().int().default(6),
-      maxNodes: z.number().int().default(300),
-      includeScreenshot: z.boolean().default(false),
+      maxDepth: z.number().int().default(10),
+      maxNodes: z.number().int().default(400),
+      includeScreenshot: z.boolean().default(false).describe("Ask for a picture. It is attached only when the element list is (almost) empty."),
       maxDimension: z.number().int().optional().describe("Long edge of the downscaled screenshot, e.g. 1400."),
     },
   },
   async ({ pid, appName, maxDepth, maxNodes, includeScreenshot, maxDimension }) => {
     try {
       const resolved = pid ?? (await resolvePid(appName))
-      const result = await guardedCall<{
-        stateId: string
-        nodes: TreeNode[]
-        roots: string[]
-        screenshot?: string
-        frame?: Record<string, unknown>
-      }>("get_app_state", {
-        pid: resolved,
-        maxDepth,
-        maxNodes,
-        includeScreenshot,
-        maxDimension,
-      })
-
-      const appList = await bridge.call<{
-        apps: Array<{ pid: number; name: string; bundleId?: string; version?: string }>
-      }>("list_apps")
-      const appInfo = appList.apps.find((entry) => entry.pid === resolved)
-      const appRef: AppRef = {
-        name: appName ?? appInfo?.name ?? `pid-${resolved}`,
-        bundleID: appInfo?.bundleId,
-        version: appInfo?.version,
+      let observed = await observeApp(resolved, appName, { maxDepth, maxNodes })
+      let note = ""
+      if (includeScreenshot) {
+        if (describesItsScreen(observed.view)) {
+          note = "\n(no screenshot: this app lists its elements above, so work from those refs)"
+        } else {
+          // The same look, with a picture: not a second step.
+          observed = await insideWait.run(true, () =>
+            observeApp(resolved, appName, { maxDepth, maxNodes, includeScreenshot: true, maxDimension }),
+          )
+        }
       }
-      setObservation(appRef, { axSignature: axSignature(result.nodes) })
-
-      const tree = formatTree(result.nodes, result.roots)
-      const findings = scanText(
-        result.nodes.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n"),
-      )
-      if (findings.length) auditCore({ kind: "injection", source: "ax", findings })
-      snapshots.set(result.stateId, {
-        nodes: result.nodes,
-        roots: result.roots,
-        text: `${formatTree(result.nodes, result.roots)}\n${result.nodes.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n")}`,
-      })
-      if (snapshots.size > 40) snapshots.delete(snapshots.keys().next().value ?? "")
-
       const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
-        {
-          type: "text",
-          text: `stateId: ${result.stateId}\n${tree}${findingsText(findings)}`,
-        },
+        { type: "text", text: `stateId: ${observed.stateId}\n${observed.tree}${findingsText(observed.findings)}${note}` },
       ]
-      if (result.screenshot) {
-        content.push({ type: "image", data: result.screenshot, mimeType: "image/png" })
-        content.push({ type: "text", text: `frame: ${JSON.stringify(result.frame)}` })
+      if (observed.screenshot) {
+        content.push({ type: "image", data: observed.screenshot, mimeType: "image/png" })
+        content.push({ type: "text", text: `frame: ${JSON.stringify(observed.frame)}` })
       }
       return { content }
     } catch (error) {
@@ -826,6 +1010,67 @@ server.registerTool(
     }
   },
 )
+
+const THEN_HELP =
+  "A key to press right after, in the same call: tab moves to the next table cell or form field, return saves a single-line field. Fill a table or form with one call per cell."
+const SUBMIT_HELP =
+  "Press Return right after, in the same call, to save or confirm a single-line field (a reminder, a search box, a file name). Not for documents or notes, where Return adds a new line, or forms that need a Save button."
+
+/** After an action, report what changed on screen, so the model does not need a separate look.
+ *  Waits briefly for the app to settle (at most about half a second). Free: no extra step. */
+const SETTLE_MS = [150, 350]
+const MAX_CHANGE_LINES = 40
+async function withChanges(result: unknown, params: Record<string, unknown>) {
+  const base = (result && typeof result === "object" ? result : { result }) as Record<string, unknown>
+  if (base.dryRun) return text(base)
+  try {
+    const pid =
+      pidParam(params, "targetPID") ??
+      stateOwner(params) ??
+      (await bridge.call<{ pid?: number }>("frontmost_app")).pid
+    if (!pid) return text(base)
+    const beforeId = latestStateByPid.get(pid)
+    const before = beforeId ? snapshots.get(beforeId) : undefined
+    const options = observeOptionsByPid.get(pid) ?? { maxDepth: 10, maxNodes: 400 }
+    let after: Observed | undefined
+    let diff = { added: [] as TreeNode[], removed: [] as TreeNode[] }
+    for (const wait of SETTLE_MS) {
+      await sleep(wait)
+      after = await insideWait.run(true, () => observeApp(pid, undefined, options))
+      if (!before) break
+      const beforeKeys = new Set(before.view.map(snapshotKey))
+      const afterKeys = new Set(after.view.map(snapshotKey))
+      diff = {
+        added: after.view.filter((node) => !beforeKeys.has(snapshotKey(node))),
+        removed: before.view.filter((node) => !afterKeys.has(snapshotKey(node))),
+      }
+      if (diff.added.length || diff.removed.length) break
+    }
+    if (!after) return text(base)
+    const line = (node: TreeNode, withRef: boolean) =>
+      `${withRef ? `${node.ref} ` : ""}[${node.role}] ${node.title || node.value || ""}`.trimEnd()
+    const cap = (lines: string[]) =>
+      lines.length > MAX_CHANGE_LINES ? [...lines.slice(0, MAX_CHANGE_LINES), `...and ${lines.length - MAX_CHANGE_LINES} more`] : lines
+    const screen = before
+      ? {
+          stateId: after.stateId,
+          note: "Use this stateId and its refs for the next action. Typed text shows as [text]; check it with computer_expect.",
+          added: cap(diff.added.map((node) => line(node, true))),
+          removed: cap(diff.removed.map((node) => line(node, false))),
+          ...(diff.added.length || diff.removed.length ? {} : { changed: "nothing visible" }),
+        }
+      : { stateId: after.stateId, note: "Use this stateId and its refs for the next action.", tree: after.tree }
+    return text({ ...base, screen })
+  } catch {
+    return text(base)
+  }
+}
+
+/** Press a key in the app right after typing: Return saves a single-line field, Tab moves to the
+ *  next table cell or form field. Runs through the same gate; not a separate step. */
+async function pressAfter(key: string, pid: number | undefined) {
+  return insideWait.run(true, () => guardedCall("press_key", { key, ...(pid ? { targetPID: pid } : {}) }))
+}
 
 server.registerTool(
   "computer_screenshot",
@@ -849,10 +1094,7 @@ server.registerTool(
         const ocr = await guardedCall<{ text: string[] }>("ocr", { frameId: result.frame.frameId })
         const app = currentApp()
         if (app) {
-          setObservation(app, {
-            ocrText: ocr.text.join(" ").slice(0, 4000),
-            ocrHash: hash(ocr.text.join("|")),
-          })
+          setObservation(app, { ocrHash: hash(ocr.text.join("|")) })
         }
         const findings = scanText(ocr.text.join("\n"))
         if (findings.length) auditCore({ kind: "injection", source: "ocr", findings })
@@ -879,13 +1121,20 @@ server.registerTool(
       ref: z.string(),
       action: z.enum(["press", "set_value", "confirm"]),
       value: z.string().optional(),
+      submit: z.boolean().optional().describe(SUBMIT_HELP),
+      then: z.string().optional().describe(THEN_HELP),
     },
   },
-  async ({ stateId, ref, action, value }) => {
+  async ({ stateId, ref, action, value, submit, then }) => {
     try {
-      return text(
-        await guardedCall("ax_action", { stateId, ref, action, value }),
-      )
+      const params = { stateId, ref, action, value }
+      const result = await guardedCall<Record<string, unknown>>("ax_action", params)
+      const key = then ?? (submit ? "return" : undefined)
+      if (key && action === "set_value") {
+        await pressAfter(key, stateOwner(params))
+        return withChanges({ ...result, then: key }, params)
+      }
+      return withChanges(result, params)
     } catch (error) {
       return failure(error)
     }
@@ -909,7 +1158,8 @@ server.registerTool(
   },
   async ({ frameId, x, y, button, count, modifiers, targetPID }) => {
     try {
-      return text(await guardedCall("click", { frameId, x, y, button, count, modifiers, targetPID }))
+      const params = { frameId, x, y, button, count, modifiers, targetPID }
+      return withChanges(await guardedCall("click", params), params)
     } catch (error) {
       return failure(error)
     }
@@ -931,7 +1181,8 @@ server.registerTool(
   },
   async ({ frameId, x1, y1, x2, y2, targetPID }) => {
     try {
-      return text(await guardedCall("drag", { frameId, x1, y1, x2, y2, targetPID }))
+      const params = { frameId, x1, y1, x2, y2, targetPID }
+      return withChanges(await guardedCall("drag", params), params)
     } catch (error) {
       return failure(error)
     }
@@ -941,15 +1192,39 @@ server.registerTool(
 server.registerTool(
   "computer_type",
   {
-    description: "Type Unicode text at the current focus.",
+    description:
+      "Type Unicode text at the current focus. To fill several cells or fields in order (a table, a form, a list of items), pass `texts` and the key pressed between them (`between`, default tab): one call fills them all.",
     inputSchema: {
-      text: z.string(),
+      text: z.string().optional(),
+      texts: z.array(z.string()).optional().describe("Several values typed in order, with the `between` key pressed between them."),
+      between: z.string().optional().describe("Key between values in `texts`: tab (default) for cells and fields, return for list items."),
       targetPID: z.number().int().optional().describe("Type into this process without changing focus."),
+      submit: z.boolean().optional().describe(SUBMIT_HELP),
+      then: z.string().optional().describe(THEN_HELP),
     },
   },
-  async ({ text: value, targetPID }) => {
+  async ({ text: single, texts, between, targetPID, submit, then }) => {
     try {
-      return text(await guardedCall("type_text", { text: value, targetPID }))
+      const values = texts?.length ? texts : single !== undefined ? [single] : []
+      if (!values.length) throw new Error("Pass `text`, or `texts` for several values.")
+      const value = values.join("\n")
+      const params = { text: value, targetPID }
+      const pid = targetPID ?? stateOwner({})
+      // One step for the whole list; every value and key still passes the gate and the item rule.
+      const result = await asOneStep(async () => {
+        let last: Record<string, unknown> = {}
+        for (const [index, item] of values.entries()) {
+          if (index > 0) await pressAfter(between ?? "tab", pid)
+          last = await guardedCall<Record<string, unknown>>("type_text", { text: item, targetPID })
+        }
+        return { ...last, typed: values.length }
+      })
+      const key = then ?? (submit ? "return" : undefined)
+      if (key) {
+        await pressAfter(key, targetPID ?? stateOwner({}))
+        return withChanges({ ...result, then: key }, params)
+      }
+      return withChanges(result, params)
     } catch (error) {
       return failure(error)
     }
@@ -964,7 +1239,8 @@ server.registerTool(
   },
   async ({ key, targetPID }) => {
     try {
-      return text(await guardedCall("press_key", { key, targetPID }))
+      const params = { key, targetPID }
+      return withChanges(await guardedCall("press_key", params), params)
     } catch (error) {
       return failure(error)
     }
@@ -979,7 +1255,8 @@ server.registerTool(
   },
   async ({ delta, targetPID }) => {
     try {
-      return text(await guardedCall("scroll", { delta, targetPID }))
+      const params = { delta, targetPID }
+      return withChanges(await guardedCall("scroll", params), params)
     } catch (error) {
       return failure(error)
     }
@@ -1073,14 +1350,12 @@ server.registerTool(
       const result = await guardedCall<{ text: string[] }>("ocr", { frameId })
       const app = currentApp()
       if (app) {
-        setObservation(app, {
-          ocrText: result.text.join(" ").slice(0, 4000),
-          ocrHash: hash(result.text.join("|")),
-        })
+        setObservation(app, { ocrHash: hash(result.text.join("|")) })
       }
       const findings = scanText(result.text.join("\n"))
       if (findings.length) auditCore({ kind: "injection", source: "ocr_tool", findings })
-      return text({ text: result.text, findings, warning: findingsText(findings) || undefined })
+      // Where text is, never what it says: words are read by ref, within the task's scope.
+      return text({ ...shieldOcr(result), findings, warning: findingsText(findings) || undefined })
     } catch (error) {
       return failure(error)
     }
@@ -1101,11 +1376,38 @@ async function pointInfo(frameId: string, x: number, y: number): Promise<PointIn
   return guardedCall<PointInfo>("element_at_point", { frameId, x, y })
 }
 
-function matchesExpect(info: PointInfo, expect: string): boolean {
+/** The model already knows this text is on screen: it was in the latest observation it was
+ *  shown, or it is the label it just found by text search (`found`). */
+function alreadySeen(expect: string, found?: string): boolean {
+  const needle = expect.toLowerCase().trim()
+  if (!needle) return false
+  if (found && found.toLowerCase().includes(needle)) return true
+  const latest = lastStateId ? snapshots.get(lastStateId) : undefined
+  return !!latest?.viewText.toLowerCase().includes(needle)
+}
+
+function matchesExpect(info: PointInfo, expect: string, found?: string): boolean {
   const needle = expect.toLowerCase()
-  return [info.role, info.title, info.description, info.value].some((value) =>
-    value?.toLowerCase().includes(needle),
+  // Hidden text is no oracle: match what the model may see. The real text is compared only for
+  // text the model already knows is there (typed it, saw it, or just found it), so a yes or no
+  // reveals nothing new.
+  const visible = shieldResult("element_at_point", info, currentScope()) as PointInfo
+  return (
+    [visible.role, visible.title, visible.description, visible.value].some((value) =>
+      value?.toLowerCase().includes(needle),
+    ) ||
+    ((typedByAgent(expect) || alreadySeen(expect, found)) &&
+      [info.title, info.description, info.value].some((value) => value?.toLowerCase().includes(needle)))
   )
+}
+
+/** Text search needs a screenshot frame. Without one, capture the main display (free: not a step). */
+async function frameOrCapture(frameId: string | undefined): Promise<string> {
+  if (frameId) return frameId
+  const captured = await insideWait.run(true, () =>
+    guardedCall<{ frame: { frameId: string } }>("capture_display", { maxDimension: 1400 }),
+  )
+  return captured.frame.frameId
 }
 
 const gridInfo = new Map<string, { rows: number; columns: number; width: number; height: number }>()
@@ -1114,17 +1416,19 @@ server.registerTool(
   "computer_find_text",
   {
     description:
-      "Find on-screen text by label using OCR and return its center in screenshot pixels. Text-based grounding: no pixel counting needed.",
+      "Find on-screen text by label using OCR and return its center in screenshot pixels. Text-based grounding: no pixel counting needed. Without frameId it captures the screen itself and returns the frameId.",
     inputSchema: {
-      frameId: z.string(),
+      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
       query: z.string(),
       exact: z.boolean().default(false),
       maxResults: z.number().int().default(5),
     },
   },
-  async ({ frameId, query, exact, maxResults }) => {
+  async ({ frameId: given, query, exact, maxResults }) => {
     try {
-      return text(await guardedCall("find_text", { frameId, query, exact, maxResults }))
+      const frameId = await frameOrCapture(given)
+      const found = await guardedCall<{ matches: Array<{ text: string }> }>("find_text", { frameId, query, exact, maxResults })
+      return text({ ...found, frameId, matches: shieldMatches(found.matches ?? [], query) })
     } catch (error) {
       return failure(error)
     }
@@ -1137,7 +1441,7 @@ server.registerTool(
     description:
       "Click the center of a text label found by OCR. Optionally verify the AX element under that point before clicking.",
     inputSchema: {
-      frameId: z.string(),
+      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
       query: z.string(),
       exact: z.boolean().default(false),
       index: z.number().int().default(0),
@@ -1147,29 +1451,28 @@ server.registerTool(
       modifiers: z.array(z.string()).default([]),
     },
   },
-  async ({ frameId, query, exact, index, expect, button, count, modifiers }) => {
+  async ({ frameId: given, query, exact, index, expect, button, count, modifiers }) => {
     try {
+      const frameId = await frameOrCapture(given)
       const found = await guardedCall<{
         matches: Array<{ text: string; x: number; y: number; confidence: number }>
       }>("find_text", { frameId, query, exact, maxResults: index + 1 })
       const match = found.matches[index]
       if (!match) {
-        return failure(
-          `No match for "${query}". Found: ${found.matches.map((item) => item.text).join(", ") || "nothing"}.`,
-        )
+        return failure(`No match for "${query}" on screen.`)
       }
       if (expect) {
         const info = await pointInfo(frameId, match.x, match.y)
-        if (!info.found || !matchesExpect(info, expect)) {
+        if (!info.found || !matchesExpect(info, expect, query)) {
           return failure(
-            `Refusing to click: expected "${expect}" under the label, found ${JSON.stringify(info)}.`,
+            `Refusing to click: expected "${expect}" under the label, found ${JSON.stringify(shieldResult("element_at_point", info, currentScope()))}.`,
           )
         }
       }
       await guardedCall("click", {
-        frameId, x: match.x, y: match.y, button, count, modifiers, label: match.text,
+        frameId, x: match.x, y: match.y, button, count, modifiers, label: query,
       })
-      return text({ clicked: match, verified: Boolean(expect) })
+      return withChanges({ clicked: { ...match, text: query }, verified: Boolean(expect) }, {})
     } catch (error) {
       return failure(error)
     }
@@ -1260,7 +1563,10 @@ server.registerTool(
   async ({ frameId, x, y, expect }) => {
     try {
       const info = await pointInfo(frameId, x, y)
-      return text({ ...info, matchesExpect: expect ? matchesExpect(info, expect) : undefined })
+      return text({
+        ...(shieldResult("element_at_point", info, currentScope()) as PointInfo),
+        matchesExpect: expect ? matchesExpect(info, expect) : undefined,
+      })
     } catch (error) {
       return failure(error)
     }
@@ -1287,11 +1593,11 @@ server.registerTool(
       const info = await pointInfo(frameId, x, y)
       if (!info.found || !matchesExpect(info, expect)) {
         return failure(
-          `Refusing to click: expected "${expect}" under (${x}, ${y}), found ${JSON.stringify(info)}.`,
+          `Refusing to click: expected "${expect}" under (${x}, ${y}), found ${JSON.stringify(shieldResult("element_at_point", info, currentScope()))}.`,
         )
       }
       await guardedCall("click", { frameId, x, y, button, count, modifiers, label: expect })
-      return text({ clicked: true, verifiedElement: info })
+      return text({ clicked: true, verifiedElement: shieldResult("element_at_point", info, currentScope()) })
     } catch (error) {
       return failure(error)
     }
@@ -1308,7 +1614,7 @@ server.registerTool(
     const a = snapshots.get(before)
     const b = snapshots.get(after)
     if (!a || !b) return failure("Unknown stateId. Call computer_observe with the same state ids.")
-    const diff = diffSnapshots(a, b)
+    const diff = diffSnapshots({ ...a, nodes: a.view }, { ...b, nodes: b.view })
     const evidenceID = randomUUID()
     auditCore({
       kind: "verified",
@@ -1334,18 +1640,24 @@ server.registerTool(
 server.registerTool(
   "computer_expect",
   {
-    description: "Check an observed AX state for expected (or forbidden) text. Use after actions to verify success.",
+    description:
+      "Check the screen for expected (or forbidden) text. Use after actions to verify success; never report a task done unless this passed. Without stateId it checks the latest observation (actions report a fresh one).",
     inputSchema: {
-      stateId: z.string(),
+      stateId: z.string().optional().describe("Defaults to the latest observation."),
       text: z.string().optional(),
       notText: z.string().optional(),
     },
   },
-  async ({ stateId, text: expected, notText }) => {
-    const snapshot = snapshots.get(stateId)
-    if (!snapshot) return failure("Unknown stateId. Call computer_observe first.")
-    const hasExpected = expected ? snapshot.text.toLowerCase().includes(expected.toLowerCase()) : true
-    const hasForbidden = notText ? snapshot.text.toLowerCase().includes(notText.toLowerCase()) : false
+  async ({ stateId: given, text: expected, notText }) => {
+    const stateId = given ?? lastStateId
+    const snapshot = stateId ? snapshots.get(stateId) : undefined
+    if (!stateId || !snapshot) return failure("Nothing observed yet. Call computer_observe first.")
+    // Checks see what the model saw, plus text the agent typed itself: hidden text is no oracle.
+    const contains = (needle: string) =>
+      snapshot.viewText.toLowerCase().includes(needle.toLowerCase()) ||
+      (typedByAgent(needle) && snapshot.text.toLowerCase().includes(needle.toLowerCase()))
+    const hasExpected = expected ? contains(expected) : true
+    const hasForbidden = notText ? contains(notText) : false
     const ok = hasExpected && !hasForbidden
     const evidenceID = randomUUID()
     if (ok) {
@@ -1388,7 +1700,8 @@ server.registerTool(
   },
   async () => {
     try {
-      return text(await guardedCall("clipboard_read"))
+      // The clipboard often holds a password or a key: only its length is shown.
+      return text(shieldResult("clipboard_read", await guardedCall("clipboard_read"), currentScope()))
     } catch (error) {
       return failure(error)
     }
@@ -1428,7 +1741,7 @@ server.registerTool(
 server.registerTool(
   "computer_status",
   {
-    description: "Report cumulative step/time budget, stuck detector state, and active safety policy.",
+    description: "Report the budget left for this task, stuck detector state, and active safety policy.",
     inputSchema: {},
   },
   async () => {
@@ -1436,6 +1749,8 @@ server.registerTool(
     return text({
       stepsUsed: sessionBudget.used,
       maxSteps,
+      left: sessionBudget.remaining,
+      budgetNote: "The budget counts computer actions and the time they run, not thinking. Only the user can start a new one.",
       stuck: watchdog.stuck,
       dryRun: policy.dryRun,
       sessionID: policy.sessionID ?? null,
@@ -1450,14 +1765,14 @@ server.registerTool(
 server.registerTool(
   "computer_reset",
   {
-    description: "Clear the cumulative step budget and stuck detector after reporting a stuck state.",
+    description:
+      "Clear the stuck detector so a blocked action may be tried again after you change approach. It does not reset the step or time budget: only the user can start a new budget.",
     inputSchema: {},
   },
   async () => {
-    sessionBudget.reset()
     watchdog.reset()
-    auditCore({ kind: "reset" })
-    return text({ reset: true })
+    auditCore({ kind: "reset", what: "stuck_detector" })
+    return text({ stuckCleared: true, budgetLeft: sessionBudget.remaining })
   },
 )
 
@@ -1469,7 +1784,7 @@ server.registerTool(
   },
   async () => {
     try {
-      return text(await bridge.call("list_windows"))
+      return text(shieldResult("list_windows", await bridge.call("list_windows"), currentScope()))
     } catch (error) {
       return failure(error)
     }
@@ -1517,7 +1832,25 @@ server.registerTool(
     try {
       const id = identifier ?? name
       if (!id) throw new Error("Pass identifier (a bundle id or app name).")
-      return text(await guardedCall("launch_app", { identifier: id }))
+      const launched = await guardedCall<Record<string, unknown>>("launch_app", { identifier: id })
+      // Return the app's first screen too, so no separate observe is needed (free: not a step).
+      try {
+        const app = await appForIdentifier(id)
+        const list = await bridge.call<{ apps: Array<{ pid: number; name: string; bundleId?: string }> }>("list_apps")
+        const running = list.apps.find((entry) => appMatches(app.name, entry) || (app.bundleId && entry.bundleId === app.bundleId))
+        if (running) {
+          let seen: Observed | undefined
+          for (const wait of [300, 600, 900]) {
+            await sleep(wait)
+            seen = await insideWait.run(true, () => observeApp(running.pid, running.name, { maxDepth: 10, maxNodes: 400 }))
+            if (describesItsScreen(seen.view)) break
+          }
+          if (seen) return text(`${JSON.stringify({ ...launched, pid: running.pid })}\nstateId: ${seen.stateId}\n${seen.tree}${findingsText(seen.findings)}`)
+        }
+      } catch {
+        // The launch worked; the first look is only a shortcut.
+      }
+      return text(launched)
     } catch (error) {
       return failure(error)
     }
@@ -1533,6 +1866,114 @@ server.registerTool(
   async ({ pid }) => {
     try {
       return text(await guardedCall("activate_app", { pid }))
+    } catch (error) {
+      return failure(error)
+    }
+  },
+)
+
+const READ_CHUNK = 2000
+
+server.registerTool(
+  "computer_read_text",
+  {
+    description:
+      "Read the text of one element (a note, document or message body) by ref. Observations hide people's text; " +
+      "this releases it only when the user's request asks to read a named item and that item is open. " +
+      "Returns up to 2000 characters; pass the returned nextOffset to read more. Secrets stay hidden.",
+    inputSchema: {
+      stateId: z.string(),
+      ref: z.string(),
+      offset: z.number().int().min(0).default(0),
+    },
+  },
+  async ({ stateId, ref, offset }) => {
+    try {
+      const nodes = rawStates.get(stateId)
+      if (!nodes) return failure("Unknown stateId. Call computer_observe first.")
+      const allowed = readAllowed(nodes, ref, currentScope())
+      if (!allowed.ok) {
+        auditCore({ kind: "deny", reason: "read_outside_task", method: "element_text", ref })
+        return failure(allowed.reason)
+      }
+      const result = await guardedCall<{ text: string; truncated?: boolean }>("element_text", {
+        stateId,
+        ref,
+        maxChars: offset + READ_CHUNK + 1,
+      })
+      const chunk = result.text.slice(offset, offset + READ_CHUNK)
+      const more = result.text.length > offset + READ_CHUNK
+      auditCore({ kind: "read", ref, offset, chars: chunk.length })
+      return text({
+        ref,
+        text: maskSecrets(chunk),
+        offset,
+        nextOffset: more ? offset + READ_CHUNK : null,
+      })
+    } catch (error) {
+      return failure(error)
+    }
+  },
+)
+
+const PRESSABLE = ["AXButton", "AXMenuItem", "AXMenuBarItem", "AXRadioButton", "AXCheckBox", "AXTab", "AXLink",
+  "AXPopUpButton", "AXMenuButton", "AXDisclosureTriangle", "AXSegmentedControl", "AXRow", "AXCell", "AXStaticText", "AXImage"]
+
+server.registerTool(
+  "computer_press",
+  {
+    description:
+      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`.",
+    inputSchema: {
+      name: z.string(),
+      pid: z.number().int().optional().describe("The app's pid. Default: the app observed last."),
+      appName: z.string().optional(),
+      role: z.string().optional().describe("Narrow by role, e.g. AXButton."),
+      index: z.number().int().optional().describe("Which match, from the list returned when several share the name."),
+    },
+  },
+  async ({ name, pid, appName, role, index }) => {
+    try {
+      const target = pid ?? (appName ? await resolvePid(appName) : lastObservedPid)
+      if (!target) throw new Error("Nothing observed yet. Pass pid or appName.")
+      const wanted = name.trim().toLowerCase()
+      const find = (view: TreeNode[]) => {
+        const named = (node: TreeNode) =>
+          [node.title, node.description, node.value]
+            .filter((value): value is string => typeof value === "string" && value !== HIDDEN)
+            .map((value) => value.trim().toLowerCase())
+        const candidates = view.filter((node) => !role || node.role === role)
+        const exact = candidates.filter((node) => named(node).some((value) => value === wanted))
+        const pool = exact.length ? exact : candidates.filter((node) => named(node).some((value) => value.includes(wanted)))
+        // Prefer controls over plain text, in a fixed role order.
+        const rank = (node: TreeNode) => {
+          const at = PRESSABLE.indexOf(node.role)
+          return at < 0 ? PRESSABLE.length : at
+        }
+        return pool.filter((node) => node.ref).sort((a, b) => rank(a) - rank(b))
+      }
+      const latest = latestStateByPid.get(target)
+      let stateId = latest
+      let matches = latest ? find(snapshots.get(latest)?.view ?? []) : []
+      if (!matches.length) {
+        const fresh = await insideWait.run(true, () => observeApp(target, appName, observeOptionsByPid.get(target) ?? { maxDepth: 10, maxNodes: 400 }))
+        stateId = fresh.stateId
+        matches = find(fresh.view)
+      }
+      if (!matches.length || !stateId) return failure(`No control named "${name}" in this app. Observe it and use a ref, or try another name.`)
+      const top = matches.filter((node) => node.role === matches[0].role)
+      if (index === undefined && top.length > 1) {
+        return failure(
+          `${top.length} controls are named "${name}". Call again with index: ${JSON.stringify(
+            top.slice(0, 10).map((node, at) => ({ index: at, ref: node.ref, role: node.role })),
+          )}`,
+        )
+      }
+      const chosen = (index === undefined ? top : matches)[index ?? 0]
+      if (!chosen) return failure(`No match at index ${index}.`)
+      const params = { stateId, ref: chosen.ref, action: "press" }
+      const result = await guardedCall<Record<string, unknown>>("ax_action", params)
+      return withChanges({ ...result, pressed: { name, ref: chosen.ref, role: chosen.role } }, params)
     } catch (error) {
       return failure(error)
     }
@@ -1555,9 +1996,8 @@ server.registerTool(
   },
   async ({ stateId, ref, button, count, modifiers, targetPID }) => {
     try {
-      return text(
-        await guardedCall("click_ref", { stateId, ref, button, count, modifiers, targetPID }),
-      )
+      const params = { stateId, ref, button, count, modifiers, targetPID }
+      return withChanges(await guardedCall("click_ref", params), params)
     } catch (error) {
       return failure(error)
     }
@@ -1619,7 +2059,7 @@ server.registerTool(
         }
         await sleep(intervalMs)
       }
-      return text({ found: false, text: query, saw: lastTexts })
+      return text({ found: false, text: query, linesOnScreen: lastTexts.length })
       })
     } catch (error) {
       return failure(error)
@@ -1759,7 +2199,7 @@ server.registerTool(
         }
         try {
           const result = await guardedCall<Record<string, unknown>>(step.method, step.params)
-          results.push({ ...step, ok: true, result })
+          results.push({ ...step, ok: true, result: shieldResult(step.method, result, currentScope()) })
         } catch (error) {
           results.push({
             ...step,
@@ -1999,11 +2439,14 @@ server.registerTool(
         }
 
         if (!succeeded) throw lastError
-        results.push({ method: step.method, ok: true, attempts, result })
+        results.push({ method: step.method, ok: true, attempts, result: shieldResult(step.method, result, currentScope()) })
         if (step.waitAfter) await sleep(step.waitAfter)
       }
 
-      return text({ stepsUsed: budget.used, results })
+      const lastInput = [...validated].reverse().find((step) => INPUT_METHODS.has(step.method))
+      return lastInput
+        ? withChanges({ stepsUsed: budget.used, results }, lastInput.params ?? {})
+        : text({ stepsUsed: budget.used, results })
     } catch (error) {
       return failure(error)
     }
