@@ -40,9 +40,9 @@ The agent needs two macOS permissions, both for one program called **Supervised 
 - **Accessibility**: to click and type
 - **Screen Recording**: to see the screen
 
-In OpenCode, `/computer-use on` walks you through it: macOS shows its own prompt, you click **Open System Settings** and turn on the switch for "Supervised Computer Use". The agent never flips these switches itself. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
+In OpenCode, `/computer-use on` opens each required **System Settings** page in order. Turn on the switch for **Supervised Computer Use**. Setup waits for macOS to confirm each grant. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
 
-If a switch is on but it still says it's missing, an older copy is listed: select it, remove it with the minus (−) button, and turn on the current one. This can happen after you update the package.
+If setup finds an old permission entry from before the launcher update, it asks you to remove that entry with the minus (−) button. Setup then asks macOS to add the current launcher. Turn on the new switch when it appears. Later helper rebuilds reuse that grant.
 
 ## Use it
 

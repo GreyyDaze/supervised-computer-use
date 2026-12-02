@@ -53,6 +53,7 @@ interface WireReply {
 export const NATIVE_METHODS: readonly string[] = [
   "permissions",
   "request_permission",
+  "watch_permissions",
   "stop_status",
   "set_stop_armed",
   "resume",

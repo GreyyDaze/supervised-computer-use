@@ -7,7 +7,13 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SupervisedComputerUse",
+            dependencies: ["DarwinNotify"],
             path: "Sources/SupervisedComputerUse"
+        ),
+        .systemLibrary(name: "DarwinNotify"),
+        .executableTarget(
+            name: "ComputerUseLauncher",
+            path: "Sources/ComputerUseLauncher"
         )
     ]
 )

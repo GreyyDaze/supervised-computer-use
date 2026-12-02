@@ -8,6 +8,7 @@ relaunchAsOwnResponsibleProcess()
 
 let axStore = AXStore()
 let frameStore = FrameStore()
+let permissionChanges = PermissionChanges()
 
 /// Methods that post input. All are refused after the user presses Esc.
 let inputMethods: Set<String> = ["click", "click_ref", "drag", "type_text", "press_key", "scroll", "ax_action"]
@@ -31,15 +32,24 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         let granted = CGPreflightScreenCaptureAccess()
         // Capture only when granted: a capture attempt without permission shows macOS's prompt.
         let probe = granted && CGDisplayCreateImage(CGMainDisplayID()) != nil
-        return [
-            "axTrusted": AXIsProcessTrusted(),
-            "screenRecordingAvailable": granted && probe,
+        let trusted = AXIsProcessTrusted()
+        let holder = permissionHolder()
+        var report: [String: Any] = [
+            "axTrusted": trusted,
+            "screenRecordingAvailable": probe,
             // What macOS reports as granted. Granted but not available means macOS is blocking
             // the capture anyway (e.g. waiting for the user to re-confirm), not a missing grant.
             "screenRecordingGranted": granted,
             "escStopAvailable": StopMonitor.shared.available,
-            "permissionHolder": permissionHolder(),
+            "permissionHolder": holder,
         ]
+        if boolParam(params, "setup") {
+            report["permissionEntries"] = launcherPermissionEntries(
+                holder: holder, accessibilityMissing: !trusted, screenRecordingMissing: !probe
+            )
+            report["screenRecordingMayHaveOldEntry"] = screenRecordingMayHaveOldEntry(holder: holder, available: probe)
+        }
+        return report
 
     case "request_permission":
         // Asks macOS to list the responsible app under this permission (switch off) and show
@@ -358,7 +368,7 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
 // Start the Esc watcher early so `permissions` can report whether it works. It consumes nothing
 // until the core arms it for an approved session. Only with Accessibility: without it, creating
 // the keyboard tap makes macOS show its Accessibility prompt again on every helper start (the
-// setup checks every 2 s, so the prompt kept coming back, even after Deny). Arming starts it later.
+// permission guide can launch fresh helpers after changes). Arming starts it later.
 if AXIsProcessTrusted() { StopMonitor.shared.start() }
 
 // Line-delimited JSON over stdio. The TypeScript server owns the MCP
@@ -383,7 +393,11 @@ while let line = readLine(strippingNewline: true) {
         }
         id = requestID
         let params = object["params"] as? [String: Any] ?? [:]
-        emit(.ok(id, try handle(method, params)))
+        if method == "watch_permissions" {
+            try permissionChanges.watch(requestID: id, after: intParam(params, "after"))
+        } else {
+            emit(.ok(id, try handle(method, params)))
+        }
     } catch let error as CUError {
         emit(.err(id, error))
     } catch {

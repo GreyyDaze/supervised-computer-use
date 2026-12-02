@@ -14,7 +14,7 @@ import { safetyInstructions } from "./safety.ts"
 import { updateTaskFromMessages } from "./intent.ts"
 import { loadMode, saveMode, MODES, type Mode } from "../core/gate.ts"
 import { clearStaleSession, policyStatus, startNewBudget } from "../policy/index.ts"
-import { describe, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
+import { describe, describePermissionError, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
 import {
   getObservation,
   hash,
@@ -68,35 +68,50 @@ async function setupPlugin(ctx: SetupContext) {
     // Setup progress also goes to a macOS notification, visible on top of System Settings.
     const progress = async (sessionID: string, text: string) => {
       showNotification("Computer use setup", forScreen(text))
-      await post(sessionID, forScreen(text))
+      await post(sessionID, text)
     }
 
     // Permission check + guided setup. Runs the real helper, so it sees exactly the
     // permissions the computer_core server will have (terminal, or OpenCode's service).
-    let guiding = false
-    let setupStopped = false
-    const checkPermissions = async (sessionID: string): Promise<string> => {
-      if (process.platform !== "darwin") return ""
-      let report
-      try {
-        report = await readPermissions()
-      } catch (error) {
-        return `Permission check failed: ${error instanceof Error ? error.message : String(error)}`
+    let permissionGuide: { sessionID: string; controller: AbortController; ready: Promise<boolean> } | undefined
+    const stopPermissionGuide = () => {
+      permissionGuide?.controller.abort()
+      permissionGuide = undefined
+    }
+    const checkPermissions = async (sessionID: string, status: (text: string) => Promise<void>, announceReady = false): Promise<boolean> => {
+      if (process.platform !== "darwin") {
+        if (announceReady) await status("")
+        return true
       }
-      if (missingSteps(report).length > 0 && !guiding) {
-        guiding = true
-        setupStopped = false
-        void guideSetup({
-          check: () => readPermissions(),
-          notify: (text) => progress(sessionID, text),
-          cancelled: () => setupStopped,
-        })
-          .catch((error) => trace("permissions:guide error", error))
-          .finally(() => {
-            guiding = false
-          })
+      if (permissionGuide) {
+        const { ready } = permissionGuide
+        await status("Permission setup is already in progress. Follow the current step in System Settings.")
+        return ready
       }
-      return describe(report)
+      const controller = new AbortController()
+      const { signal } = controller
+      const ready = (async () => {
+        try {
+          const report = await readPermissions(signal)
+          signal.throwIfAborted()
+          const steps = missingSteps(report)
+          if (steps.length || announceReady) await status(describe(report, steps))
+          signal.throwIfAborted()
+          if (!steps.length) return true
+          const final = await guideSetup({ report, signal, notify: (text) => progress(sessionID, text) })
+          return !signal.aborted && missingSteps(final).length === 0
+        } catch (error) {
+          if (!signal.aborted) {
+            trace("permissions:guide error", error)
+            await post(sessionID, describePermissionError(error)).catch((postError) => trace("permissions:notice error", postError))
+          }
+          return false
+        }
+      })()
+      permissionGuide = { sessionID, controller, ready }
+      return ready.finally(() => {
+        if (permissionGuide?.controller === controller) permissionGuide = undefined
+      })
     }
 
     // 2. Session control command.
@@ -123,7 +138,7 @@ async function setupPlugin(ctx: SetupContext) {
           }
 
           switch (action) {
-            case "on":
+            case "on": {
               state.enabled = true
               await ctx.mcp.reload()
               // List the tools from the first turn. Execution stays gated by the core
@@ -132,24 +147,26 @@ async function setupPlugin(ctx: SetupContext) {
                 sessionID,
                 permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "allow" }],
               })
-              text = [
-                "Computer-use MCP server connected. Still gated: call computer_ctl_request_access before using any computer tool.",
-                await checkPermissions(sessionID),
-              ]
-                .filter(Boolean)
-                .join("\n")
-              break
+              if (!state.enabled) return
+              void checkPermissions(sessionID, (status) => post(sessionID, [
+                "/computer-use on",
+                "Computer use is on. Screen control requires macOS permissions and app approval.",
+                status,
+              ].filter(Boolean).join("\n")), true).catch((error) => trace("permissions:notice error", error))
+              return
+            }
             case "off":
               state.enabled = false
+              const wasGuiding = !!permissionGuide
+              stopPermissionGuide()
               await ctx.mcp.reload()
               await ctx.session.update({
                 sessionID,
                 permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "deny" }],
               })
-              text = guiding
-                ? "Computer-use MCP server disconnected. Permission setup stopped: nothing was changed."
+              text = wasGuiding
+                ? "Computer-use MCP server disconnected. Permission setup stopped."
                 : "Computer-use MCP server disconnected."
-              setupStopped = true
               break
             case "reset":
               // The user's own command: a new step and time budget for this session's task.
@@ -161,8 +178,10 @@ async function setupPlugin(ctx: SetupContext) {
               break
             case "check":
             case "doctor":
-              text = (await checkPermissions(sessionID)) || "Permission check is only needed on macOS."
-              break
+              void checkPermissions(sessionID, (status) => post(sessionID,
+                `/computer-use ${action}\n${status || "Permission check is only needed on macOS."}`), true)
+                .catch((error) => trace("permissions:notice error", error))
+              return
             default:
               text = "Usage: /computer-use on | off | status | reset | check | mode [manual|auto|skip]"
           }
@@ -226,6 +245,7 @@ async function setupPlugin(ctx: SetupContext) {
     // 5. Dispose registrations on unload. Sessions hold their own deny rule
     //    and lock via computer_ctl_release; no global state is mutated here.
     return async () => {
+      stopPermissionGuide()
       await hookRegistration.dispose()
       await toolRegistration.dispose()
       await commandRegistration.dispose()

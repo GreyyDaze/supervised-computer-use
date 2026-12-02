@@ -1,0 +1,4 @@
+module DarwinNotify [system] {
+    header "notify-shim.h"
+    export *
+}
