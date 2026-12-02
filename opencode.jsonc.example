@@ -8,7 +8,7 @@
   //   export { default } from "/absolute/path/to/supervised-computer-use/src/tui/index.tsx"
   // The plugin registers the from-scratch MCP server (src/core/index.ts), which
   // drives the Swift helper in src/native/. It connects when the user runs
-  // `/computer-use on` or submits a task with `/computer-use <task>`.
+  // `/supervised-computer-use on` or submits a task with `/supervised-computer-use <task>`.
 
   // Baseline safety gate. The plugin flips computer_core_* to "allow" only for the
   // session that completed computer_ctl_request_access, and back to "deny" on release.

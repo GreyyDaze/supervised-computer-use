@@ -40,7 +40,7 @@ The agent needs two macOS permissions, both for one program called **Supervised 
 - **Accessibility**: to click and type
 - **Screen Recording**: to see the screen
 
-In OpenCode, `/computer-use on` opens each required **System Settings** page in order. Turn on the switch for **Supervised Computer Use**. Setup waits for macOS to confirm each grant. If you submitted a computer-use task, it continues after setup. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
+In OpenCode, `/supervised-computer-use on` opens each required **System Settings** page in order. Turn on the switch for **Supervised Computer Use**. Setup waits for macOS to confirm each grant. If you submitted a computer-use task, it continues after setup. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
 
 If setup finds an old permission entry from before the launcher update, it asks you to remove that entry with the minus (−) button. Setup then asks macOS to add the current launcher. Turn on the new switch when it appears. Later helper rebuilds reuse that grant.
 
@@ -48,21 +48,23 @@ If setup finds an old permission entry from before the launcher update, it asks 
 
 ### OpenCode
 
-1. Submit a task, e.g. `/computer-use In TextEdit, make a new document that says hello`. Once macOS permissions are set up, this works in a new session without `/computer-use on`.
-2. OpenCode lists the apps that still need approval above **Allow once** and **Reject** in the terminal. One request can list several apps.
+1. Submit a task, e.g. `/supervised-computer-use In TextEdit, make a new document that says hello`. Once macOS permissions are set up, this works in a new session without `/supervised-computer-use on`.
+2. OpenCode lists the apps that still need approval above **Allow once** and **Reject** in the terminal. One request can list several apps. After approval, all enabled desktop tools and their argument schemas appear directly in the model's tool list.
 3. When a task is done, the agent releases the screen. App approval lasts for the session, so a later task in that session can reuse it. Press **Esc** any time to stop it fully.
 
 Commands:
 
 | Command | What it does |
 |---|---|
-| `/computer-use <task>` | Submit a supervised desktop task and request app approval as needed |
-| `/computer-use on` | Turn computer use on and check permissions |
-| `/computer-use off` | Turn it off |
-| `/computer-use release` | Stop the current computer task and free the screen, keeping this session's app approvals |
-| `/computer-use check` | Check permissions again and request the next missing permission |
-| `/computer-use status` | Show whether it's on and the current mode |
-| `/computer-use mode manual\|auto\|skip` | How often the safety gate asks you (see below) |
+| `/supervised-computer-use <task>` | Submit a supervised desktop task and request app approval as needed |
+| `/supervised-computer-use on` | Turn computer use on and check permissions |
+| `/supervised-computer-use off` | Turn it off |
+| `/supervised-computer-use release` | Stop the current computer task and free the screen, keeping this session's app approvals |
+| `/supervised-computer-use check` | Check permissions again and request the next missing permission |
+| `/supervised-computer-use status` | Show whether it's on and the current mode |
+| `/supervised-computer-use mode manual\|auto\|skip` | How often the safety gate asks you (see below) |
+
+`/computer-use` still works as an alias in OpenCode.
 
 For window management, `computer_list_windows` shows window IDs and includes minimized windows of approved apps. Use an ID with `computer_window_action` (focus, minimize, restore, maximize, full screen, close), `computer_set_window_bounds` (move or resize), or `computer_place_window` (tile, center, or place on another display). Results show the actual window state. If closing presents a save dialog, the user decides what to do.
 
@@ -103,7 +105,7 @@ Before every click, keypress or typing step, the gate looks at what is actually 
 | `auto` (default) | Only when the action can't be undone. Undoable ones (like deleting a note) run, and you can undo them. |
 | `skip` | Never |
 
-Set the mode with `/computer-use mode …` in OpenCode, or `supervised-computer-use mode …` in a terminal (all three agents). Only you can change it; the agent can't.
+Set the mode with `/supervised-computer-use mode …` in OpenCode, or `supervised-computer-use mode …` in a terminal (all three agents). Only you can change it; the agent can't.
 
 Other protections:
 
@@ -126,7 +128,7 @@ Set these in the environment your agent starts the server with.
 | Variable | Default | What it does |
 |---|---|---|
 | `COMPUTER_USE_MAX_STEPS` | `40` | Actions allowed before the agent must stop and check with you |
-| `COMPUTER_USE_TIMEOUT_MS` | `300000` | Computer time allowed per task (5 minutes; thinking is not counted). Start a new budget with `/computer-use reset` or `supervised-computer-use reset` |
+| `COMPUTER_USE_TIMEOUT_MS` | `300000` | Computer time allowed per task (5 minutes; thinking is not counted). Start a new budget with `/supervised-computer-use reset` or `supervised-computer-use reset` |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |

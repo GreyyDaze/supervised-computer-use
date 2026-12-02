@@ -1,6 +1,6 @@
 import { NAMESPACE, SERVER_NAME, type Options } from "./config.ts"
 
-export const DESKTOP_REQUEST_INSTRUCTION = "The user is asking you to use Supervised Computer Use for this task. Start by requesting approval for the apps involved."
+export const DESKTOP_REQUEST_INSTRUCTION = "The user is asking you to use Supervised Computer Use for this task."
 
 /** Display effective tool names for the current model request, including Code Mode tools. */
 export function safetyInstructions(options: Options, tools: ReadonlyMap<string, string>, released: boolean, computerUse = false): string {
@@ -11,6 +11,7 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
   const press = core("press")
   const verify = core("expect")
   const read = core("read_text")
+  const hasCoreTools = [...tools.keys()].some((id) => id.startsWith(`${SERVER_NAME}_`))
   const approval = request?.startsWith("tools.") ? `call \`execute\` and invoke \`${request}\`` : `call \`${request}\``
   const grounding = [press, core("click_ref"), core("click_text"), core("click_cell")].filter(Boolean).join(" → ")
   return [
@@ -18,8 +19,8 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
     released && "- Screen control was released for this turn. Stop the desktop task until the user sends a new message.",
     !released && (computerUse || options.enabled) &&
       `- ${computerUse ? DESKTOP_REQUEST_INSTRUCTION : "Computer use is on for requests to act in native apps."} Use computer use for the desktop steps, including finding and opening items the user named. If approval or tools are unavailable or declined, report the blocker without switching to shell or file tools.`,
-    request && !released && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: ${approval}. Skip tool discovery; the approval tool is already available. Put app names in apps and any user-named items in optional targets. Preserve filename extensions the user gives.`,
-    tools.size && `- Available computer-use tools: ${[...tools.values()].join(", ")}.`,
+    request && !released && !hasCoreTools && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: ${approval}. Skip tool discovery; the approval tool is already available. Put app names in apps and any user-named items in optional targets. Preserve filename extensions the user gives.`,
+    hasCoreTools && "- The `computer_core_*` tools and their argument schemas are on the direct tool list. Call them directly.",
     "- Use computer use for native GUI apps. Browsers are view-only; use an available browser integration for web tasks.",
     "- Never open, click or change macOS privacy, security or permission settings (Privacy & Security, Accessibility, Screen Recording, passwords, users, login items, sharing), not even your own access: they are blocked, and only the user may change them. If a permission is missing, say so and stop.",
     press && `- Use ${press} with { name, open: true } to select and open a uniquely named item. Verify that it opened in the destination app before reading it.`,

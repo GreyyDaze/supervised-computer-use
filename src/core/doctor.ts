@@ -57,7 +57,7 @@ if (!report.built) {
       !permissions.screenRecordingAvailable && "Screen Recording",
     ].filter(Boolean)
     if (missing.length) {
-      report.nextStep = `Turn on ${missing.join(" and ")} for ${holder} in System Settings > Privacy & Security. In OpenCode, /computer-use on walks you through it.`
+      report.nextStep = `Turn on ${missing.join(" and ")} for ${holder} in System Settings > Privacy & Security. In OpenCode, /supervised-computer-use on walks you through it.`
       process.exitCode = 1
     }
   } catch (error) {

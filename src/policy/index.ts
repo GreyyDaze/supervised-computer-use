@@ -105,8 +105,8 @@ export function activeSessionGrants(): { sessionID?: string; acquiredAt?: string
   }
 }
 
-/** Release the screen lock. By default the session's grants are cleared too (Esc, /computer-use
- *  off, session end). A per-task release keeps them: the human approved the app for the whole
+/** Release the screen lock. By default the session's grants are cleared too (Esc, turning the
+ *  feature off, session end). A per-task release keeps them: the human approved the app for the whole
  *  session, so the next task can silently re-take the lock without another prompt. */
 export function revokeSession(sessionID: string, options: { keepGrants?: boolean } = {}) {
   if (!options.keepGrants) saveGrants(withoutSession(loadGrants(), sessionID))

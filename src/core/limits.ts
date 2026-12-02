@@ -40,7 +40,7 @@ export class StepBudget {
 
 /** Only the user starts a new budget: a new message to the agent, or a reset command. */
 export const NEW_BUDGET_HINT =
-  "Stop and tell the user what is done and what is left. Only the user can start a new budget: by sending a new message, with /computer-use reset (OpenCode), or `supervised-computer-use reset` in a terminal."
+  "Stop and tell the user what is done and what is left. Only the user can start a new budget: by sending a new message, with /supervised-computer-use reset (OpenCode), or `supervised-computer-use reset` in a terminal."
 
 /** Budget for one task: steps, and the time the computer tools themselves run.
  *  The model's thinking and its non-computer work (file search, reading) are not counted. */

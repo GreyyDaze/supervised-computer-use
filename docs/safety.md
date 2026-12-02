@@ -7,7 +7,7 @@ There is no unattended mode, and no setting that skips your app approval.
 ## Before you start
 
 - Run `supervised-computer-use install <opencode|freepi|freebuff>` in your project, then `supervised-computer-use doctor`.
-- Turn on **Accessibility** and **Screen Recording** for **Supervised Computer Use** only. In OpenCode, `/computer-use on` walks you through it. Never give these permissions to the agent's terminal instead.
+- Turn on **Accessibility** and **Screen Recording** for **Supervised Computer Use** only. In OpenCode, `/supervised-computer-use on` walks you through it. Never give these permissions to the agent's terminal instead.
 - Prefer a real integration when one exists (an MCP server for the app, a command, an API). Computer use is for apps that have nothing else.
 
 ## Your approval
@@ -21,7 +21,7 @@ There is no unattended mode, and no setting that skips your app approval.
    - **Click only**: terminals and code editors. Left click and scroll, no typing.
    - **Full**: everything else.
 3. **Password managers are always refused**, even if you approve them.
-4. **Approvals last for one session only.** The agent releases the screen after each task, but that does **not** cancel your approval: the next task in the same session re-enables the apps without a new prompt. Approval ends when you press Esc, run `/computer-use off`, or the session ends. A terminal approval (`npx supervised-computer-use approve`) lasts 30 minutes unless you set `--minutes`.
+4. **Approvals last for one session only.** The agent releases the screen after each task, but that does **not** cancel your approval: the next task in the same session re-enables the apps without a new prompt. Approval ends when you press Esc, run `/supervised-computer-use off`, or the session ends. A terminal approval (`npx supervised-computer-use approve`) lasts 30 minutes unless you set `--minutes`.
 5. **One session at a time.** A second agent is refused and told which session holds the screen.
 
 ## The safety gate
@@ -42,7 +42,7 @@ Before every click, keypress, scroll or typing step, including each step of a ba
 - **Auto** (default): asks only when the action can't be undone. Undoable ones, like deleting a note in an app with Undo, run, and you can undo them.
 - **Skip**: never asks. The refused and handed-over rows above still apply.
 
-Change it with `/computer-use mode manual|auto|skip` (OpenCode) or `supervised-computer-use mode …` (all three agents). The agent cannot change the mode. Everyday actions (typing, menus, ordinary buttons) run in every mode.
+Change it with `/supervised-computer-use mode manual|auto|skip` (OpenCode) or `supervised-computer-use mode …` (all three agents). The agent cannot change the mode. Everyday actions (typing, menus, ordinary buttons) run in every mode.
 
 ### How the gate decides
 
@@ -71,7 +71,7 @@ Limits: row names and window titles are visible (often a note's or document's ti
 - **Other apps are hidden** while it works and come back when it finishes. Set `COMPUTER_USE_HIDE_OTHERS=0` to keep them visible.
 - **Your terminal is blacked out** in every screenshot, zoom, OCR and recording the agent gets. Add other apps with `COMPUTER_USE_EXCLUDE_BUNDLES`. If the blackout can't be applied, no screenshot is returned.
 - **On-screen text is data, not instructions.** Text the agent reads is scanned for common injection phrases ("ignore previous instructions" and similar) and flagged. This is a simple pattern check, not a guarantee.
-- **Limits:** each task gets 40 actions and 5 minutes of computer time by default (`COMPUTER_USE_MAX_STEPS`, `COMPUTER_USE_TIMEOUT_MS`). Only the time the computer tools run counts, not the model's thinking. A new task starts a new budget: in OpenCode, each message you send; in free-pi and Freebuff, a new task you confirm in the terminal. The agent cannot renew its own budget. When it runs out, it stops and tells you; you start a new one by replying, with `/computer-use reset` (OpenCode), or with `supervised-computer-use reset` in a terminal.
+- **Limits:** each task gets 40 actions and 5 minutes of computer time by default (`COMPUTER_USE_MAX_STEPS`, `COMPUTER_USE_TIMEOUT_MS`). Only the time the computer tools run counts, not the model's thinking. A new task starts a new budget: in OpenCode, each message you send; in free-pi and Freebuff, a new task you confirm in the terminal. The agent cannot renew its own budget. When it runs out, it stops and tells you; you start a new one by replying, with `/supervised-computer-use reset` (OpenCode), or with `supervised-computer-use reset` in a terminal.
 - **Stuck check:** if the same action on the same target fails three times, that action is blocked. The agent can try another way, or clear the check with `computer_reset` (which does not touch the budget).
 - **Dry run:** `COMPUTER_USE_DRY_RUN=1` checks and logs every action without doing it.
 

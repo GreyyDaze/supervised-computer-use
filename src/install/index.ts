@@ -275,7 +275,7 @@ export function buildNativeHelper(packageRoot: string): string | undefined {
 const NEXT: Record<Target, string[]> = {
   opencode: [
     "If OpenCode is already open in this folder, run `/reload` to load the updated configuration.",
-    "In OpenCode, type `/computer-use on`. It walks you through the two macOS permissions.",
+    "In OpenCode, type `/supervised-computer-use on`. It walks you through the two macOS permissions.",
   ],
   freepi: [
     "Start free-pi in this folder and answer y to \"Trust this folder?\".",

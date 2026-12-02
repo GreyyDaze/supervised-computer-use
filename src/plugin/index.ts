@@ -5,6 +5,7 @@ trace("module:loaded")
 import {
   APP_ACCESS_ACTION,
   mcpServerConfig,
+  OPENCODE_COMMAND,
   resolveOptions,
   SERVER_NAME,
   NAMESPACE,
@@ -123,9 +124,11 @@ async function setupPlugin(ctx: SetupContext) {
     // 2. Session control command.
     trace("setup:mcp registered")
     const commandRegistration = await ctx.command.transform((editor) => {
-      editor.add({
-        name: "computer-use",
-        description: "Submit a supervised desktop task, or use on, off, release, or status",
+      for (const name of [OPENCODE_COMMAND, "computer-use"]) editor.add({
+        name,
+        description: name === OPENCODE_COMMAND
+          ? "Submit a supervised desktop task, or use on, off, release, or status"
+          : `Alias for /${OPENCODE_COMMAND}`,
         execute: async ({ sessionID, prompt, delivery }) => {
           const action = prompt.text.trim().toLowerCase() || "status"
           let text: string
@@ -133,13 +136,13 @@ async function setupPlugin(ctx: SetupContext) {
           // The safety gate mode is the user's choice, set only here and from the CLI.
           if (action === "mode" || action.startsWith("mode ")) {
             const wanted = action.slice(4).trim()
-            if (!wanted) text = `Safety gate mode: ${loadMode()}. Change with /computer-use mode manual | auto | skip.`
-            else if (!MODES.includes(wanted as Mode)) text = "Usage: /computer-use mode manual | auto | skip"
+            if (!wanted) text = `Safety gate mode: ${loadMode()}. Change with /${OPENCODE_COMMAND} mode manual | auto | skip.`
+            else if (!MODES.includes(wanted as Mode)) text = `Usage: /${OPENCODE_COMMAND} mode manual | auto | skip`
             else {
               saveMode(wanted as Mode)
               text = `Safety gate mode: ${wanted}. Permission changes, purchases and passwords stay blocked in every mode.`
             }
-            await post(sessionID, `/computer-use ${action}\n${text}`)
+            await post(sessionID, `/${name} ${action}\n${text}`)
             return
           }
 
@@ -149,7 +152,7 @@ async function setupPlugin(ctx: SetupContext) {
               await ctx.mcp.reload()
               if (!state.enabled) return
               void checkPermissions(sessionID, (status) => post(sessionID, [
-                "/computer-use on",
+                `/${name} on`,
                 "Computer use is on. Screen control requires macOS permissions and app approval.",
                 accessSummary(accessStatus(sessionID)),
                 status,
@@ -199,7 +202,7 @@ async function setupPlugin(ctx: SetupContext) {
             case "check":
             case "doctor":
               void checkPermissions(sessionID, (status) => post(sessionID,
-                `/computer-use ${action}\n${status || "Permission check is only needed on macOS."}`), true)
+                `/${name} ${action}\n${status || "Permission check is only needed on macOS."}`), true)
                 .catch((error) => trace("permissions:notice error", error))
               return
             default: {
@@ -234,7 +237,7 @@ async function setupPlugin(ctx: SetupContext) {
           }
 
           // OpenCode does not show the typed slash command, so the reply names it.
-          await post(sessionID, `/computer-use ${action}\n${text}`)
+          await post(sessionID, `/${name} ${action}\n${text}`)
         },
       })
     })
@@ -282,7 +285,6 @@ async function setupPlugin(ctx: SetupContext) {
     const hookRegistration = await ctx.session.hook("context", async (event) => {
       const { sessionID } = event
       const intent = updateTaskFromMessages(sessionID, event.messages)
-      const catalog = Object.hasOwn(event.tools, "execute") ? await ctx.tool.list() : []
       const task = taskStateFor(sessionID)
       const released = task?.released === true
       const desktopTask = task?.computerUse === true
@@ -300,12 +302,15 @@ async function setupPlugin(ctx: SetupContext) {
         }
       }
       const hasScreen = state.enabled && !released && activeLock()?.sessionID === sessionID
-      const included = (id: string) => id.startsWith(`${NAMESPACE}_`) || hasScreen && id.startsWith(`${SERVER_NAME}_`)
-      const tools = new Map(Object.keys(event.tools).filter(included).map((id) => [id, id]))
+      const tools = new Map<string, string>()
+      for (const id of Object.keys(event.tools)) {
+        if (id.startsWith(`${SERVER_NAME}_`) && !hasScreen) delete event.tools[id]
+        else if (id.startsWith(`${NAMESPACE}_`) || id.startsWith(`${SERVER_NAME}_`)) tools.set(id, id)
+      }
+      const catalog = Object.hasOwn(event.tools, "execute") ? await ctx.tool.list() : []
       for (const tool of catalog) {
-        const namespace = tool.options?.namespace
-        if (tool.options?.codemode && included(tool.id) && (namespace === NAMESPACE || namespace === SERVER_NAME) && !tools.has(tool.id)) {
-          tools.set(tool.id, `tools.${namespace}.${tool.name}`)
+        if (tool.options?.codemode && tool.options.namespace === NAMESPACE && !tools.has(tool.id)) {
+          tools.set(tool.id, `tools.${NAMESPACE}.${tool.name}`)
         }
       }
       event.system.push({ type: "text", text: safetyInstructions({ ...options, enabled: state.enabled }, tools, released, desktopTask) })

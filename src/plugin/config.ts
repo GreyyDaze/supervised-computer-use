@@ -17,6 +17,8 @@ export interface Options {
   env: Record<string, string>
 }
 
+export const OPENCODE_COMMAND = "supervised-computer-use"
+
 /** MCP server name. Normalized tool prefix is `computer_core_*`. */
 export const SERVER_NAME = "computer_core"
 export const TOOL_PREFIX = `${SERVER_NAME}_*`
@@ -97,7 +99,8 @@ export function mcpServerConfig(options: Options) {
     type: "local" as const,
     command: [options.command, ...options.args],
     environment: options.env,
-    codemode: true,
+    // Show every approved tool and its schema on the model's direct tool list.
+    codemode: false,
     disabled: !options.enabled,
   }
 }

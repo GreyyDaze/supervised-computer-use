@@ -42,7 +42,7 @@ test("opencode: installs the global approval rule and the project loader and too
   assert.deepEqual(JSON.parse(read(dir, "opencode.jsonc")).permissions, [toolBlock])
   assert.deepEqual(JSON.parse(read(globalDir, "opencode.jsonc")).permissions, [appApproval])
   assert.equal(result.manual.length, 0)
-  assert.match(result.next.join(" "), /\/computer-use on/)
+  assert.match(result.next.join(" "), /\/supervised-computer-use on/)
 })
 
 test("opencode: running twice changes nothing", (t) => {

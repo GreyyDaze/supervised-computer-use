@@ -94,7 +94,7 @@ test("granted but blocked screen recording gets its own advice", () => {
 test("first-time setup tells the user to enable the launcher with no legacy advice", () => {
   const report = { ...launcherReady, axTrusted: false, screenRecordingAvailable: false, screenRecordingGranted: false }
   const text = describe(report) + missingSteps(report).map((step) => step.instructions).join(" ")
-  assert.doesNotMatch(text, /\/Users|Finder|minus|current launcher|\/computer-use check/)
+  assert.doesNotMatch(text, /\/Users|Finder|minus|current launcher|\/(?:supervised-)?computer-use check/)
   assert.match(text, /turn on the switch next to "Supervised Computer Use"/)
   assert.match(describe(report), /^\[For the user only/)
   assert.match(describe(report), /System Settings will open to each permission/)
@@ -115,7 +115,7 @@ test("the replacement summary and steps cover both permissions when Screen Recor
   assert.match(describe(report), /System Settings will open.*After you remove an old entry, setup will ask macOS/)
   assert.match(accessibility.instructions, /select the old "Supervised Computer Use" entry and click the minus/)
   assert.match(screen.instructions, /if the old "Supervised Computer Use" entry is still listed, select it and click the minus/)
-  assert.doesNotMatch(describe(report) + accessibility.instructions + screen.instructions, /\/Users|\/computer-use check/)
+  assert.doesNotMatch(describe(report) + accessibility.instructions + screen.instructions, /\/Users|\/(?:supervised-)?computer-use check/)
 })
 
 test("Screen Recording still gets replacement advice if only the launcher identity shows the upgrade", () => {
@@ -134,7 +134,7 @@ test("a permission probe error explains a native timeout without exposing the na
   const error = new NativeTimeoutError("permissions", 10_000)
   const message = describePermissionError(error)
   assert.match(message, /macOS permission check timed out.*If an Accessibility or Screen Recording prompt is open/)
-  assert.doesNotMatch(message, /Native call|10000ms|\/computer-use check|Documents/)
+  assert.doesNotMatch(message, /Native call|10000ms|\/(?:supervised-)?computer-use check|Documents/)
   assert.match(error.message, /Native call permissions timed out after 10000ms/)
   assert.match(describePermissionError(new Error("Provider executable not found")), /Provider executable not found/)
 })
@@ -210,7 +210,7 @@ test("replacement waits for removal and re-requests from macOS automatically", a
 
   guide.change(launcherReady)
   assert.deepEqual(await finished, launcherReady)
-  assert.doesNotMatch(guide.messages.join("\n"), /\/computer-use check/)
+  assert.doesNotMatch(guide.messages.join("\n"), /\/(?:supervised-)?computer-use check/)
 })
 
 test("Screen Recording remembers the upgrade after Accessibility is repaired and retries on the Screen Recording change", async () => {
@@ -245,7 +245,7 @@ test("Screen Recording remembers the upgrade after Accessibility is repaired and
   assert.equal(screenRequests(), 2, "the registered but not-yet-approved entry is left alone")
   guide.change(launcherReady, true)
   assert.deepEqual(await finished, launcherReady)
-  assert.doesNotMatch(guide.messages.join("\n"), /\/computer-use check/)
+  assert.doesNotMatch(guide.messages.join("\n"), /\/(?:supervised-)?computer-use check/)
 })
 
 test("an unusable Screen Recording grant is repaired even without detailed entry status", async () => {

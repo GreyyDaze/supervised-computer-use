@@ -219,7 +219,7 @@ test("the user's request is found in OpenCode's message shape, and each new mess
   assert.equal(extractIntent([{ info: { role: "user" }, parts: [{ type: "text", text: "older shape" }] }]), "older shape")
 })
 
-test("a /computer-use task keeps its explicit desktop route through clarification only", async () => {
+test("a supervised desktop command keeps its explicit route through clarification only", async () => {
   const { COMPUTER_USE_REQUEST, updateTaskFromMessages } = await import("../src/plugin/intent.ts")
   const sessionID = "desktop-command"
   const first = { role: "user", id: "desktop-1", content: desktopRequest, metadata: { [COMPUTER_USE_REQUEST]: true } }

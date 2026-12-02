@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import path from "node:path"
-import { resolveOptions, resolveRuntime } from "../src/plugin/config.ts"
+import { mcpServerConfig, resolveOptions, resolveRuntime } from "../src/plugin/config.ts"
 import { isDesktopRequest } from "../src/plugin/intent.ts"
 import { safetyInstructions } from "../src/plugin/safety.ts"
 
@@ -41,4 +41,16 @@ test("a desktop turn tells the model what the user asked for and how to request 
   assert.match(instructions, /The user is asking you to use Supervised Computer Use for this task/)
   assert.match(instructions, /Start by requesting app approval: call `execute` and invoke `tools\.computer_ctl\.request_access`\. Skip tool discovery/)
   assert.doesNotMatch(safetyInstructions(options, tools, false), /The user is asking you to use Supervised Computer Use for this task/)
+})
+
+test("approved desktop tools are direct, with their full schemas outside the Code Mode catalog", () => {
+  const options = resolveOptions({ enabled: true })
+  assert.equal(mcpServerConfig(options).codemode, false)
+  const tools = new Map([
+    ["computer_ctl_request_access", "tools.computer_ctl.request_access"],
+    ["computer_core_computer_launch_app", "computer_core_computer_launch_app"],
+  ])
+  const instructions = safetyInstructions(options, tools, false, true)
+  assert.match(instructions, /argument schemas are on the direct tool list/)
+  assert.doesNotMatch(instructions, /Start by requesting app approval|tools\.computer_core\./)
 })

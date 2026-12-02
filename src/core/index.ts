@@ -1011,7 +1011,7 @@ async function resolvePid(appName?: string): Promise<number> {
   const match = result.apps.find(
     (app) => app.name.toLowerCase() === appName.toLowerCase(),
   )
-  if (!match) throw new Error(`App not running or not found: ${appName}.`)
+  if (!match) throw new Error(`App not running or not found: ${appName}. Use computer_launch_app with its name or bundle ID if it is closed.`)
   return match.pid
 }
 
@@ -2204,7 +2204,7 @@ async function approveAppForSession(identifier: string): Promise<boolean> {
 server.registerTool(
   "computer_launch_app",
   {
-    description: "Open an app by name or bundle id. Returns its first screen (stateId and elements), so no separate observe is needed. If the app is not approved, the user is asked once and the app is granted for this session.",
+    description: "Open an app by name or bundle ID. Usually returns its first screen (stateId and elements); use computer_observe if you need more state. If the app is not approved, the user is asked before it opens.",
     inputSchema: {
       identifier: z.string().optional().describe("App name or bundle id, e.g. Notes or com.apple.Notes."),
       name: z.string().optional().describe("Same as identifier."),

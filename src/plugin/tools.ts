@@ -1,4 +1,4 @@
-import { APP_ACCESS_ACTION, gateRules, NAMESPACE, SERVER_NAME, TOOL_PREFIX } from "./config.ts"
+import { APP_ACCESS_ACTION, gateRules, NAMESPACE, OPENCODE_COMMAND, SERVER_NAME, TOOL_PREFIX } from "./config.ts"
 import { itemStem, matchesItemName, taskScope, type Scope } from "../core/shield.ts"
 import {
   auditDecision,
@@ -133,10 +133,10 @@ export function accessSummary(status: ReturnType<typeof accessStatus>): string {
  * only renders OpenCode's approval prompt and flips OpenCode permission rules.
  */
 export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
-  const base = { options: { namespace: NAMESPACE, codemode: true } }
+  const base = { options: { namespace: NAMESPACE, codemode: { pinned: true } } }
 
   const requestAccess: ToolDef = {
-    options: { namespace: NAMESPACE, codemode: { pinned: true } },
+    ...base,
     name: "request_access",
     description:
       "Request permission to control named macOS apps in this session. Must be called before any computer tool.",
@@ -161,7 +161,7 @@ export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
         const current = taskStateFor(sessionID)
         return isEnabled() && !current?.released && current?.at === task?.at && current?.turn === task?.turn
       }
-      if (!isEnabled()) return { content: "Computer use is off. The user can turn it on with /computer-use on." }
+      if (!isEnabled()) return { content: `Computer use is off. The user can turn it on with /${OPENCODE_COMMAND} on.` }
       const ended = { content: "Screen control was released or the task changed. Wait for a new user message before requesting access again." }
       if (!activeTask()) return ended
       context.signal?.throwIfAborted()

@@ -22,7 +22,7 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard AXIsProcessTrusted() else {
             throw CUError.permission(
                 "Accessibility is not granted, so macOS would silently drop this input. "
-                + "Stop and tell the user to run /computer-use check, which walks them through turning on "
+                + "Stop and tell the user to run /supervised-computer-use check in OpenCode, which walks them through turning on "
                 + "\"\((permissionHolder() as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: ""))\". "
                 + "Never open or change these settings yourself.")
         }
