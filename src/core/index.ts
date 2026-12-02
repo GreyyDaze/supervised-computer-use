@@ -64,6 +64,7 @@ import {
   listItems,
   matchesItemName,
   namesTarget,
+  parents,
   shieldContent,
   shieldMatches,
   shieldOcr,
@@ -168,12 +169,15 @@ const stateRefs = new Map<string, Map<string, RefInfo>>()
 
 type AXNode = {
   ref?: string; role?: string; subrole?: string; title?: string; description?: string; value?: string
-  enabled?: boolean; selected?: boolean; children?: string[]
+  enabled?: boolean; selected?: boolean; children?: string[]; finderFileList?: boolean
 }
 
 /** Each ref's role and text (its own title/description/value, else the first text below it), its
  *  parents' roles (nearest first) and its flags: what the safety gate needs. */
-type RefInfo = { role?: string; subrole?: string; text?: string; itemName?: string; inSidebar?: boolean; ancestors?: string[]; enabled?: boolean; selected?: boolean }
+type RefInfo = {
+  role?: string; subrole?: string; text?: string; itemName?: string; inSidebar?: boolean; ancestors?: string[]
+  enabled?: boolean; selected?: boolean; inFinderFileList?: boolean
+}
 
 function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
   const byRef = new Map(nodes.filter((node) => node.ref).map((node) => [node.ref as string, node]))
@@ -184,10 +188,6 @@ function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
     .map((node) => [node.ref, itemLabel(node.ref, namedByRef)]))
   const parent = new Map<string, AXNode>()
   for (const node of nodes) for (const child of node.children ?? []) parent.set(child, node)
-  const underOutline = (ref: string) => {
-    for (let up = parent.get(ref); up; up = up.ref ? parent.get(up.ref) : undefined) if (up.role === "AXOutline") return true
-    return false
-  }
   const ownText = (node: AXNode) => node.title || node.description || node.value || undefined
   const textOf = (node: AXNode, depth = 0): string | undefined => {
     const own = ownText(node)
@@ -200,20 +200,24 @@ function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
     return undefined
   }
   const ancestors = (ref: string) => {
-    const roles: string[] = []
-    for (let up = parent.get(ref); up && roles.length < 40; up = up.ref ? parent.get(up.ref) : undefined) roles.push(up.role ?? "unknown")
-    return roles
+    const path: AXNode[] = []
+    for (let up = parent.get(ref); up && path.length < 40; up = up.ref ? parent.get(up.ref) : undefined) path.push(up)
+    return path
   }
-  return new Map([...byRef].map(([ref, node]) => [ref, {
-    role: node.role,
-    subrole: node.subrole,
-    text: textOf(node),
-    itemName: itemNames.get(items.get(ref)?.ref ?? ""),
-    inSidebar: underOutline(ref),
-    ancestors: ancestors(ref),
-    ...(node.enabled === false ? { enabled: false } : {}),
-    ...(node.selected ? { selected: true } : {}),
-  }]))
+  return new Map([...byRef].map(([ref, node]) => {
+    const path = ancestors(ref)
+    return [ref, {
+      role: node.role,
+      subrole: node.subrole,
+      text: textOf(node),
+      itemName: itemNames.get(items.get(ref)?.ref ?? ""),
+      inSidebar: path.some(({ role, finderFileList }) => role === "AXOutline" && !finderFileList),
+      inFinderFileList: items.has(ref) && path.some(({ finderFileList }) => finderFileList),
+      ancestors: path.map(({ role }) => role ?? "unknown"),
+      ...(node.enabled === false ? { enabled: false } : {}),
+      ...(node.selected ? { selected: true } : {}),
+    }]
+  }))
 }
 
 function refTarget(params: Record<string, unknown>): RefInfo | undefined {
@@ -672,8 +676,9 @@ async function guardedCallInner<T>(
       lastStateId = undefined
       lastObservedPid = undefined
       latestStateByPid.clear()
-    } else if (expected && method === "press_key") {
-      nativeParams = { ...params, expectedItem: { stateId: expected.stateId, ref: expected.ref } }
+    } else if (method === "press_key") {
+      const { expectedItem: _untrusted, ...keyParams } = params
+      nativeParams = expected ? { ...keyParams, expectedItem: expected } : keyParams
     }
     const result = await bridge.call<T>(method, nativeParams)
     if (method === "get_app_state" && params.scratch !== true) {
@@ -806,7 +811,13 @@ async function guardListItems(method: string, params: Record<string, unknown>, p
   const refuse = (label: string | undefined) => refuseItem(label?.trim() ? "unnamed_list_item" : "selection_unverified", method, policy)
   if (method === "click_ref" || method === "ax_action") {
     const info = refTarget(params)
-    if (info && isListItem(info.role, info.ancestors)) {
+    if (method === "ax_action" && params.action === "select_finder_row") {
+      if (!isFinder(app) || info?.role !== "AXRow" || !info.inFinderFileList || !namesTarget(info.itemName, scope)) refuse(info?.itemName)
+      return
+    }
+    if (info?.inFinderFileList) {
+      if (!namesTarget(info.itemName, scope)) refuse(info.itemName)
+    } else if (info && isListItem(info.role, info.ancestors)) {
       const label = info.itemName ?? info.text
       if (!touchAllowed(label, info.role, scope)) refuse(label)
     }
@@ -1046,6 +1057,7 @@ interface Snapshot {
   /** Raw tree: stays in this process (gate, target checks). Never sent to the model. */
   nodes: TreeNode[]
   roots: string[]
+  focusedRoot?: string
   text: string
   /** What the model saw: the skeleton. Diffs and text checks use this. */
   view: TreeNode[]
@@ -1162,6 +1174,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     stateId: string
     nodes: TreeNode[]
     roots: string[]
+    focusedRoot?: string
     screenshot?: string
     frame?: Record<string, unknown>
   }>("get_app_state", { pid, ...options })
@@ -1192,6 +1205,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
   snapshots.set(result.stateId, {
     nodes: result.nodes,
     roots: result.roots,
+    focusedRoot: result.focusedRoot,
     text: `${formatTree(result.nodes, result.roots)}\n${result.nodes.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n")}`,
     view,
     viewText: tree,
@@ -2325,6 +2339,27 @@ async function openFingerprint(pid: number, selection: Awaited<ReturnType<typeof
   }
 }
 
+function matchingItems(snapshot: Snapshot, targets: string[], finder: boolean) {
+  let nodes = snapshot.nodes
+  if (finder) {
+    const { focusedRoot } = snapshot
+    if (!focusedRoot) throw new Error("No focused Finder window. Open the requested folder in Finder and observe it before retrying.")
+    const parentOf = parents(nodes)
+    nodes = nodes.filter((node) => {
+      let ref: string | undefined = node.ref
+      for (let depth = 0; ref && depth < 40; depth++, ref = parentOf.get(ref)) {
+        if (ref === focusedRoot) return true
+      }
+      return false
+    })
+  }
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  return [...new Set(listItems(nodes).values())].flatMap((item) => {
+    const label = itemLabel(item.ref, byRef)
+    return label && targets.some((target) => matchesItemName(label, target)) ? [{ item, label }] : []
+  })
+}
+
 async function openNamedItem(name: string, targetPID: number, appName?: string) {
   const policy = loadPolicy()
   const scope = taskScope(policy.task, policy.targets, policy.clarifiedTargets)
@@ -2336,19 +2371,21 @@ async function openNamedItem(name: string, targetPID: number, appName?: string) 
   const access = decide(method, openParams, [app], policy)
   if (!access.ok) throw new Error(access.message)
   if (!targets.length) refuseItem("unnamed_list_item", method, policy)
+  const finder = isFinder(app)
 
   // An item can have several AX nodes (row, cell, name). Count it once and never
-  // pick an index on the user's behalf. Finder can use an outline for its file list.
+  // pick an index on the user's behalf.
   const latest = latestStateByPid.get(targetPID)
-  const stateId = latest && latest === lastStateId && snapshots.has(latest) ? latest : (
-    await observeApp(targetPID, appName, observeOptionsByPid.get(targetPID) ?? { maxDepth: 10, maxNodes: 400 })
-  ).stateId
-  const snapshot = snapshots.get(stateId)!
-  const byRef = new Map(snapshot.nodes.map((node) => [node.ref, node]))
-  const matches = [...new Set(listItems(snapshot.nodes, isFinder(app)).values())].flatMap((item) => {
-    const label = itemLabel(item.ref, byRef)
-    return label && targets.some((target) => matchesItemName(label, target)) ? [{ item, label }] : []
-  })
+  const options = observeOptionsByPid.get(targetPID) ?? { maxDepth: 10, maxNodes: 400 }
+  let stateId = latest && latest === lastStateId && snapshots.has(latest) ? latest : (await observeApp(targetPID, appName, options)).stateId
+  let matches = matchingItems(snapshots.get(stateId)!, targets, finder)
+  if (finder && !matches.length && (options.maxDepth < 12 || options.maxNodes < 800)) {
+    // A small model-facing observation can omit a row that Finder can still select.
+    stateId = (await observeApp(targetPID, appName, {
+      maxDepth: Math.max(options.maxDepth, 12), maxNodes: Math.max(options.maxNodes, 800),
+    })).stateId
+    matches = matchingItems(snapshots.get(stateId)!, targets, finder)
+  }
   if (matches.length > 1) refuseItem("ambiguous_item", method, policy)
   const match = matches[0]
   if (!match || !matchesItemName(match.label, name)) {
@@ -2369,12 +2406,15 @@ async function openNamedItem(name: string, targetPID: number, appName?: string) 
   try {
     if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", method, policy)
     if (!selection.items?.[0]?.matchesRef) {
-      // Finder treats a click on some already-selected names as Rename. If AX cannot
-      // tell whether the previously selected row still has focus, leave it alone.
-      if (!selection.items && item.selected === true) refuseItem("selection_unverified", method, policy)
       requireCurrentTask(policy)
-      await guardedCall("click_ref", { stateId, ref: item.ref, targetPID, button: "left", count: 1 })
-      await sleep(100) // Let the app apply the click before reading its live selection.
+      if (finder && item.role === "AXRow" && refTarget(expected)?.inFinderFileList) {
+        await guardedCall("ax_action", { stateId, ref: item.ref, action: "select_finder_row" })
+      } else {
+        // A click on a selected name may start Rename if the app cannot confirm focus.
+        if (!selection.items && item.selected === true) refuseItem("selection_unverified", method, policy)
+        await guardedCall("click_ref", { stateId, ref: item.ref, targetPID, button: "left", count: 1 })
+        await sleep(100)
+      }
     }
     requireCurrentTask(policy)
     const sent = await guardedCall<Record<string, unknown>>(method, openParams, expected)

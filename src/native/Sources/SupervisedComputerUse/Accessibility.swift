@@ -5,6 +5,7 @@ struct AXNodeRefs {
     var stateID: String
     var nodes: [[String: Any]]
     var roots: [String]
+    var focusedRoot: String?
 }
 
 /// Holds AXUIElement references for one observed state. Refs from an older
@@ -53,13 +54,13 @@ func childElements(_ element: AXUIElement) -> [AXUIElement] {
     return value as? [AXUIElement] ?? []
 }
 
-func windowElements(_ pid: pid_t) -> [AXUIElement] {
-    windowElements(AXUIElementCreateApplication(pid))
-}
-
 func windowElements(_ app: AXUIElement) -> [AXUIElement] {
     guard let value = attribute(app, kAXWindowsAttribute) else { return [] }
     return value as? [AXUIElement] ?? []
+}
+
+private func isFinderFileList(_ element: AXUIElement) -> Bool {
+    attributeString(element, kAXRoleAttribute) == "AXOutline" && attributeString(element, kAXIdentifierAttribute) == "ListView"
 }
 
 func axBounds(_ element: AXUIElement) -> CGRect? {
@@ -78,6 +79,7 @@ private func walk(
     depth: Int,
     maxDepth: Int,
     maxNodes: Int,
+    finder: Bool = false,
     nodes: inout [[String: Any]]
 ) -> String? {
     guard nodes.count < maxNodes else { return nil }
@@ -94,12 +96,13 @@ private func walk(
     if let subrole = attributeString(element, kAXSubroleAttribute) { node["subrole"] = subrole }
     if let enabled = attribute(element, kAXEnabledAttribute) as? Bool, !enabled { node["enabled"] = false }
     if let selected = attribute(element, kAXSelectedAttribute) as? Bool, selected { node["selected"] = true }
+    if finder, node["role"] as? String == "AXOutline", isFinderFileList(element) { node["finderFileList"] = true }
 
     if depth < maxDepth, nodes.count < maxNodes {
         var children: [String] = []
         for child in childElements(element) {
             if nodes.count >= maxNodes { break }
-            if let childRef = walk(child, store: store, depth: depth + 1, maxDepth: maxDepth, maxNodes: maxNodes, nodes: &nodes) {
+            if let childRef = walk(child, store: store, depth: depth + 1, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, nodes: &nodes) {
                 children.append(childRef)
             }
         }
@@ -137,11 +140,18 @@ func appState(
         throw CUError.permission("Accessibility permission is not granted to this process.")
     }
     store.reset()
+    let app = AXUIElementCreateApplication(pid)
+    let finder = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder"
+    let focused = elementAttribute(app, kAXFocusedWindowAttribute)
+    var windows = windowElements(app)
+    let focusedIndex = focused.flatMap { window in windows.firstIndex { CFEqual($0, window) } }
+    // Background windows shouldn't use the entire observation budget before the working window.
+    if let focusedIndex, focusedIndex > 0 { windows.insert(windows.remove(at: focusedIndex), at: 0) }
     var nodes: [[String: Any]] = []
-    let roots = windowElements(pid).compactMap {
-        walk($0, store: store, depth: 0, maxDepth: maxDepth, maxNodes: maxNodes, nodes: &nodes)
+    let roots = windows.compactMap {
+        walk($0, store: store, depth: 0, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, nodes: &nodes)
     }
-    return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots)
+    return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots, focusedRoot: focusedIndex == nil ? nil : roots.first)
 }
 
 func performAXAction(store: AXStore, stateID: String?, ref: String, action: String, value: String?) throws {
@@ -168,6 +178,8 @@ func performAXAction(store: AXStore, stateID: String?, ref: String, action: Stri
         guard AXUIElementPerformAction(element, kAXConfirmAction as CFString) == .success else {
             throw CUError.failed("AX confirm failed on \(ref).")
         }
+    case "select_finder_row":
+        try selectFinderRow(element)
     default:
         throw CUError.badRequest("Unknown AX action \(action). Use press, set_value, or confirm.")
     }
@@ -281,9 +293,9 @@ func gateInfo(_ element: AXUIElement) -> [String: Any] {
 
 /// Menu facts for the gate: whether the app has Undo (and whether it is enabled now), and which
 /// menu item a keyboard shortcut would trigger. Reads the menu bar through Accessibility.
-func menuInfo(pid: pid_t, key: String?, modifiers: [String]) -> [String: Any] {
+func menuInfo(pid: pid_t, key: String?, modifiers: [String]) -> (facts: [String: Any], shortcut: AXUIElement?) {
     let app = AXUIElementCreateApplication(pid)
-    guard let bar = attribute(app, kAXMenuBarAttribute) else { return ["menuBar": false] }
+    guard let bar = elementAttribute(app, kAXMenuBarAttribute) else { return (["menuBar": false], nil) }
     // AX modifier mask: Command is implied unless bit 3 is set; shift 1, option 2, control 4.
     var wanted = 0
     let mods = Set(modifiers.map { $0.lowercased() })
@@ -296,7 +308,7 @@ func menuInfo(pid: pid_t, key: String?, modifiers: [String]) -> [String: Any] {
     let virtualKeys: [String: Int] = ["DELETE": 51, "BACKSPACE": 51, "FORWARDDELETE": 117, "RETURN": 36, "ENTER": 76, "ESCAPE": 53, "TAB": 48, "SPACE": 49]
     let wantedVirtual = wantedKey.flatMap { virtualKeys[$0] }
     var undo: [String: Any]? = nil
-    var match: [String: Any]? = nil
+    var match: (item: AXUIElement, facts: [String: Any])?
     func visit(_ element: AXUIElement, depth: Int) {
         guard depth < 4, match == nil || undo == nil else { return }
         for child in childElements(element) {
@@ -312,17 +324,17 @@ func menuInfo(pid: pid_t, key: String?, modifiers: [String]) -> [String: Any] {
                 let virtual = (attribute(child, kAXMenuItemCmdVirtualKeyAttribute) as? NSNumber)?.intValue
                 let sameKey = wantedVirtual != nil ? (virtual == wantedVirtual && char.isEmpty || char == wantedKey) : char == wantedKey
                 if match == nil, let wantedKey, !wantedKey.isEmpty, sameKey, mask == wanted {
-                    match = ["title": title, "enabled": enabled]
+                    match = (child, ["title": title, "enabled": enabled])
                 }
             }
             visit(child, depth: depth + 1)
         }
     }
-    visit(bar as! AXUIElement, depth: 0)
+    visit(bar, depth: 0)
     var result: [String: Any] = ["menuBar": true, "hasUndo": undo != nil]
     if let undo { result["undo"] = undo }
-    if let match { result["keyItem"] = match }
-    return result
+    if let match { result["keyItem"] = match.facts }
+    return (result, match?.item)
 }
 
 /// Title of an app's focused (or main) window, read through Accessibility, not the
@@ -363,6 +375,41 @@ private func lineage(of element: AXUIElement) -> [AXUIElement] {
     return elements
 }
 
+private let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+/// Selecting by AX identity also works for rows Finder exposes outside the visible scroll area.
+private func selectFinderRow(_ row: AXUIElement) throws {
+    var pid: pid_t = 0
+    let path = lineage(of: row)
+    guard AXUIElementGetPid(row, &pid) == .success,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder",
+          attributeString(row, kAXRoleAttribute) == "AXRow",
+          let list = path.dropFirst().first(where: isFinderFileList) else {
+        throw CUError.selectionUnverified("Focus the Finder file list, then observe it again before opening the named item.")
+    }
+    let app = AXUIElementCreateApplication(pid)
+    guard let window = elementAttribute(app, kAXFocusedWindowAttribute), path.contains(where: { CFEqual($0, window) }),
+          (attribute(window, kAXModalAttribute) as? Bool) != true,
+          !childElements(window).contains(where: { attributeString($0, kAXRoleAttribute) == "AXSheet" }) else {
+        throw CUError.selectionChanged("The Finder window changed or has an open dialog. Check the window before retrying.")
+    }
+    let focused = elementAttribute(app, kAXFocusedUIElementAttribute) ?? window
+    let focusInList = lineage(of: focused).contains { CFEqual($0, list) }
+    let focusIsAncestor = path.contains { CFEqual($0, focused) }
+    guard !textInputRoles.contains(attributeString(focused, kAXRoleAttribute) ?? ""), focusInList || focusIsAncestor,
+          let current = attribute(list, kAXSelectedRowsAttribute) as? [AXUIElement] else {
+        throw CUError.selectionUnverified("Finish any edit or search, then focus the Finder file list before retrying.")
+    }
+    guard current.count <= 1 else {
+        throw CUError.selectionAmbiguous("More than one Finder file is selected. Select just the intended item before retrying.")
+    }
+    try StopMonitor.shared.ensureNotStopped()
+    guard AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [row] as CFArray) == .success else {
+        throw CUError.selectionUnverified("Finder could not select the named row. Select it in the file list, then retry.")
+    }
+}
+
 private func selectionTarget(pid: pid_t, store: AXStore, stateID: String?, ref: String) throws -> AXUIElement {
     guard stateID == store.stateID, let element = store.element(ref) else {
         throw CUError.notFound("Stale state. Call computer_observe and use a fresh ref.")
@@ -383,7 +430,7 @@ private func liveSelection(pid: pid_t, expectedPath: [AXUIElement]) -> (focus: A
     let focusPath = lineage(of: focused)
     let focusRole = attributeString(focused, kAXRoleAttribute)
     // A text editor or search field doesn't give the same Open action as its list.
-    if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(focusRole ?? "") { return (focused, nil) }
+    if textInputRoles.contains(focusRole ?? "") { return (focused, nil) }
 
     let lists = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXLayoutArea", "AXScrollArea", "AXGroup"]
     func selection(in path: [AXUIElement]) -> [AXUIElement]? {
@@ -439,10 +486,14 @@ func selectedItems(pid: pid_t, store: AXStore, stateID: String?, ref: String?) t
 }
 
 /// Recheck inside the input request so an intervening UI action cannot redirect Open.
-func verifySelectedItem(pid: pid_t, store: AXStore, stateID: String, ref: String) throws {
+func verifySelectedItem(pid: pid_t, store: AXStore, stateID: String, ref: String) throws -> AXUIElement {
     let expected = try selectionTarget(pid: pid, store: store, stateID: stateID, ref: ref)
-    let expectedPath = lineage(of: expected)
-    guard let items = liveSelection(pid: pid, expectedPath: expectedPath)?.items else {
+    try requireSelectedItem(pid: pid, expected: expected)
+    return expected
+}
+
+private func requireSelectedItem(pid: pid_t, expected: AXUIElement) throws {
+    guard let items = liveSelection(pid: pid, expectedPath: lineage(of: expected))?.items else {
         throw CUError.selectionUnverified("Could not verify the app's selection before Open. Select the intended item before retrying.")
     }
     guard items.count <= 1 else {
@@ -451,6 +502,41 @@ func verifySelectedItem(pid: pid_t, store: AXStore, stateID: String, ref: String
     guard let item = items.first, matchesSelection(item, expected: expected) else {
         throw CUError.selectionChanged("The app's selection changed before Open was sent. Select the intended item before retrying.")
     }
+}
+
+/// Finder can report the right selection while a posted key does nothing. Invoke its actual Open
+/// menu item, identified by the unmodified Command–O shortcut regardless of the UI language.
+func openFinderFile(_ row: AXUIElement, pid: pid_t, name: String) throws -> Bool {
+    guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder",
+          attributeString(row, kAXRoleAttribute) == "AXRow" else { return false }
+    let path = lineage(of: row)
+    guard path.dropFirst().contains(where: isFinderFileList) else { return false }
+    guard let open = menuInfo(pid: pid, key: "o", modifiers: ["cmd"]).shortcut,
+          (attribute(open, kAXEnabledAttribute) as? Bool) == true else {
+        throw CUError.selectionUnverified("Finder's Open command is unavailable. Check the selected file or ask the user to open it.")
+    }
+    func normalized(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    let expectedName = normalized(name)
+    let fields = childElements(row).filter { attributeString($0, kAXRoleAttribute) == "AXCell" }.flatMap(childElements)
+    let filenameMatches = fields.filter {
+        attributeString($0, kAXRoleAttribute) == "AXTextField" &&
+            attributeString($0, kAXValueAttribute).map(normalized) == expectedName
+    }
+    guard filenameMatches.count == 1 else {
+        throw CUError.selectionChanged("Finder's selected filename changed before Open. Observe the file list again.")
+    }
+    // Menu inspection and filename lookup can take time. Recheck the same selection at dispatch.
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        throw CUError.selectionChanged("Finder is no longer frontmost. Observe the file list again before Open.")
+    }
+    try requireSelectedItem(pid: pid, expected: row)
+    try StopMonitor.shared.ensureNotStopped()
+    guard AXUIElementPerformAction(open, kAXPressAction as CFString) == .success else {
+        throw CUError.failed("Finder did not confirm its Open command. Check the destination window or any dialog before retrying.")
+    }
+    return true
 }
 
 /// The full text of one element (its value, or its descendants' text), for a scoped read. The

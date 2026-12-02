@@ -111,7 +111,7 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
             throw CUError.badRequest("menu_info requires `pid`.")
         }
-        return menuInfo(pid: pid, key: stringParam(params, "key"), modifiers: stringArrayParam(params, "modifiers"))
+        return menuInfo(pid: pid, key: stringParam(params, "key"), modifiers: stringArrayParam(params, "modifiers")).facts
 
     case "frontmost_app":
         return frontmostApp()
@@ -194,6 +194,7 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
             "nodes": state.nodes,
             "roots": state.roots,
         ]
+        if let focusedRoot = state.focusedRoot { result["focusedRoot"] = focusedRoot }
         if boolParam(params, "includeScreenshot") {
             let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
             let frame = try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
@@ -368,8 +369,11 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
                   let stateId = stringParam(item, "stateId"), let ref = stringParam(item, "ref") else {
                 throw CUError.badRequest("Checking the selected item requires its stateId, ref and the target PID.")
             }
-            try verifySelectedItem(pid: targetPID, store: axStore, stateID: stateId, ref: ref)
+            let row = try verifySelectedItem(pid: targetPID, store: axStore, stateID: stateId, ref: ref)
             try StopMonitor.shared.ensureNotStopped()
+            if combo == "cmd+o", let name = stringParam(item, "name"), try openFinderFile(row, pid: targetPID, name: name) {
+                return ["ok": true, "key": combo, "dispatchedVia": "finder_open_menu"]
+            }
         }
         try pressKey(combo, targetPID: targetPID)
         return ["ok": true, "key": combo]

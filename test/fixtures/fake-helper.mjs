@@ -126,10 +126,11 @@ const finderNodes = () => {
   const selection = selectedFiles(controls)
   return [
     ...files.flatMap(({ ref, name }) => [
-      { ref: `${ref}-name`, role: "AXStaticText", value: name },
-      { ref, role: "AXRow", children: [`${ref}-name`], ...(selection?.includes(ref) ? { selected: true } : {}) },
+      { ref: `${ref}-name`, role: "AXTextField", value: name },
+      { ref: `${ref}-cell`, role: "AXCell", children: [`${ref}-name`] },
+      { ref, role: "AXRow", children: [`${ref}-cell`], ...(selection?.includes(ref) ? { selected: true } : {}) },
     ]),
-    { ref: "f-list", role: "AXTable", children: files.map(({ ref }) => ref) },
+    { ref: "f-list", role: "AXOutline", finderFileList: true, children: files.map(({ ref }) => ref) },
     { ref: "f-view", role: "AXButton", title: controls.viewLabel ?? "List view" },
     { ref: "f-window", role: "AXWindow", title: finderFolder, children: ["f-list", "f-view"] },
   ]
@@ -183,7 +184,7 @@ const handlers = {
   unhide_apps: (params) => ({ unhidden: params.pids ?? [] }),
   // A tiny TextEdit window: text (no press action), a working button, a button whose press fails.
   focused_element: ({ pid }) => {
-    if (desktopTodo && pid === finder.pid) return { focused: true, pid, role: "AXTable", ancestors: ["AXWindow"] }
+    if (desktopTodo && pid === finder.pid) return { focused: true, pid, role: "AXOutline", ancestors: ["AXWindow"] }
     if (desktopTodo && pid === reminders.pid) return reminderDraft === undefined
       ? { focused: true, pid, role: "AXWindow" }
       : { focused: true, pid, role: "AXTextField", value: reminderDraft, ancestors: ["AXList", "AXWindow"] }
@@ -214,11 +215,11 @@ const handlers = {
       if (params.key === "cmd+o") {
         const controls = finderControls()
         const selection = Object.hasOwn(controls, "selectionAtOpen") ? controls.selectionAtOpen : selectedFiles(controls)
-        const { stateId, ref } = params.expectedItem ?? {}
+        const { stateId, ref, name } = params.expectedItem ?? {}
         checkRef(stateId, ref)
         const file = finderFiles(controls).find((file) => file.ref === selection?.[0])
         const code = selection == null ? "selection_unverified" : selection.length > 1 ? "selection_ambiguous"
-          : file?.ref !== ref ? "selection_changed" : undefined
+          : file?.ref !== ref || file.name !== name ? "selection_changed" : undefined
         if (code) throw Object.assign(new Error("Finder's live selection did not match at dispatch."), { code })
         record({ event: "open_dispatched", name: file.name })
         openDocument = file.name
@@ -242,6 +243,13 @@ const handlers = {
   },
   ax_action: (params) => {
     if (params.ref === "e4") throw new Error("AX press failed on e4.")
+    if (desktopTodo && params.action === "select_finder_row") {
+      checkRef(params.stateId, params.ref)
+      if (selectedFiles(finderControls()) == null) {
+        throw Object.assign(new Error("Finder's file list is not focused."), { code: "selection_unverified" })
+      }
+      finderSelection = [params.ref]
+    }
     if (desktopTodo && params.ref === "r-add") {
       checkRef(params.stateId, params.ref)
       reminderDraft = ""
@@ -251,7 +259,8 @@ const handlers = {
   click_ref: (params) => {
     if (desktopTodo && params.ref.startsWith("f-")) {
       checkRef(params.stateId, params.ref)
-      finderSelection = [params.ref]
+      // A center click does not select an offscreen Finder row.
+      if (params.ref !== "f-todo") finderSelection = [params.ref]
     }
     return { clicked: true, ref: params.ref }
   },
@@ -304,7 +313,25 @@ const handlers = {
 
 function desktopAppState(params) {
   const stateId = `desktop-${++desktopStateNumber}`
-  if (params.pid === finder.pid) return { stateId, roots: ["f-window"], nodes: finderNodes() }
+  if (params.pid === finder.pid) {
+    const roots = ["f-window"]
+    const nodes = finderNodes()
+    // In a small live observation the target's row may be missing.
+    if (params.maxNodes < 40) {
+      nodes.find((node) => node.ref === "f-list").children = []
+      return { stateId, roots, focusedRoot: "f-window", nodes: nodes.filter((node) => !node.ref.startsWith("f-todo")) }
+    }
+    if (finderControls().otherWindow) {
+      roots.push("f-other-window")
+      nodes.push(
+        { ref: "f-background-name", role: "AXTextField", value: "TODO.md" },
+        { ref: "f-background-row", role: "AXRow", children: ["f-background-name"] },
+        { ref: "f-background-list", role: "AXOutline", finderFileList: true, children: ["f-background-row"] },
+        { ref: "f-other-window", role: "AXWindow", title: "Other folder", children: ["f-background-list"] },
+      )
+    }
+    return { stateId, roots, focusedRoot: "f-window", nodes }
+  }
   if (params.pid === reminders.pid) return { stateId, roots: ["r-window"], nodes: reminderNodes() }
   if (params.pid === 101 && openDocument) return { stateId, roots: ["d-window"], nodes: [
     { ref: "d-body", role: "AXTextArea", value: todoText },

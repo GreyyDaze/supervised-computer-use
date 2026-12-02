@@ -214,6 +214,7 @@ export interface AXNode {
   description?: string
   value?: string
   children?: string[]
+  finderFileList?: boolean
   [key: string]: unknown
 }
 
@@ -276,7 +277,7 @@ export function itemLabel(ref: string, byRef: Map<string, AXNode>, depth = 0): s
 }
 
 /** Index each element by its containing item. A row, its name cell and text count as one item. */
-export function listItems(nodes: AXNode[], includeOutlines = false): Map<string, AXNode> {
+export function listItems(nodes: AXNode[]): Map<string, AXNode> {
   const byRef = new Map(nodes.map((node) => [node.ref, node]))
   const parentOf = parents(nodes)
   const items = new Map<string, AXNode>()
@@ -285,7 +286,7 @@ export function listItems(nodes: AXNode[], includeOutlines = false): Map<string,
     let entry: AXNode | undefined = node
     for (let depth = 0; entry && depth < 40; depth++) {
       if (ITEM_LISTS.has(entry.role) || NAVIGATION_LISTS.has(entry.role)) {
-        if (item && (ITEM_LISTS.has(entry.role) || includeOutlines)) items.set(node.ref, item)
+        if (item && (ITEM_LISTS.has(entry.role) || entry.finderFileList)) items.set(node.ref, item)
         break
       }
       if (CONTENT_ROOTS.has(entry.role)) break
@@ -347,6 +348,8 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
     const copy = { ...node } as T
     const content = insideContent(node.ref, byRef, parentOf)
     const known = STRUCTURAL.has(node.role) || CONTENT_ROOTS.has(node.role)
+    const item = items.get(node.ref)
+    const label = item && itemLabel(item.ref, byRef)
     if (content || !known) {
       copy.title = hide(node.title)
       copy.description = hide(node.description)
@@ -354,7 +357,10 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
     } else {
       copy.title = node.title ? cap(node.title, 80) : node.title
       copy.description = node.description ? cap(node.description, 80) : node.description
-      if (TYPED_VALUE.has(node.role) || node.subrole === "AXSecureTextField") {
+      if (label && node.subrole !== "AXSecureTextField" && node.role === "AXTextField" && node.value?.trim() === label && namesTarget(label, scope)) {
+        // Apps such as Finder expose the row's filename in a text field.
+        copy.value = cap(label, 80)
+      } else if (TYPED_VALUE.has(node.role) || node.subrole === "AXSecureTextField") {
         copy.value = hide(node.value)
       } else if (STATE_VALUE.has(node.role)) {
         copy.value = node.value ? cap(node.value, 40) : node.value
@@ -367,9 +373,7 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
       } else {
         copy.value = hide(node.value)
       }
-      const item = items.get(node.ref)
       if (item) {
-        const label = itemLabel(item.ref, byRef)
         for (const key of ["title", "description", "value"] as const) {
           if (node[key]?.trim() !== label || !itemAllowed(label, scope, typed)) copy[key] = hide(node[key])
         }

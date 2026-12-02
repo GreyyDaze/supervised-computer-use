@@ -60,7 +60,7 @@ const observe = (client: Client, extra: Record<string, unknown> = {}) =>
 const desktopRequest = "There's a TODO text file on my Desktop listing some items. Help me add them to Reminders."
 const finderState = path.join(dataDir, "finder.json")
 const desktopEnv = { FAKE_DESKTOP_TODO: "1", FAKE_FINDER_STATE: finderState }
-const setFinder = (state: { selection?: string[] | null; selectionAtOpen?: string[] | null; duplicate?: boolean; viewLabel?: string }) =>
+const setFinder = (state: { selection?: string[] | null; selectionAtOpen?: string[] | null; duplicate?: boolean; otherWindow?: boolean; viewLabel?: string }) =>
   fs.writeFileSync(finderState, JSON.stringify(state))
 const nativeCalls = () => fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
 const openTodo = (client: Client) => client.callTool({ name: "computer_press", arguments: { name: "TODO", open: true, appName: "Finder" } })
@@ -383,7 +383,12 @@ test("Desktop TODO: select in Finder, verify and read in TextEdit, then save and
   setFinder({})
   await withServer(["Finder", "TextEdit", "Reminders"], desktopEnv, async (client) => {
     policy.setTask("flow", desktopRequest, "msg-open")
-    const stateId = await showDesktop(client)
+    await showDesktop(client)
+    const finder = body(await client.callTool({ name: "computer_observe", arguments: { appName: "Finder" } }))
+    assert.match(finder, /f-todo-name \[AXTextField\] TODO\.txt/)
+    assert.match(finder, /f-private-name \[AXTextField\] \[text\]/)
+    assert.doesNotMatch(finder, /Personal\.txt/)
+    const stateId = /^stateId: (.+)$/m.exec(finder)?.[1]
     const unrelated = await client.callTool({ name: "computer_click_ref", arguments: { ref: "f-private", count: 2 } })
     assert.equal(unrelated.isError, true)
     assert.match(body(unrelated), /unnamed_list_item/)
@@ -395,10 +400,10 @@ test("Desktop TODO: select in Finder, verify and read in TextEdit, then save and
     assert.deepEqual(receipt.openSent, { name: "TODO.txt" })
     assert.equal(receipt.screen, undefined, "a posted key is not an observation of the opened document")
     const inputs = nativeCalls().filter(({ method, params }) =>
-      method === "click_ref" || method === "selected_items" || (method === "press_key" && params.key === "cmd+o"))
-    assert.deepEqual(inputs.map(({ method }) => method), ["selected_items", "click_ref", "selected_items", "press_key"])
-    assert.deepEqual(inputs[1].params, { stateId, ref: "f-todo", button: "left", count: 1 })
-    assert.deepEqual(inputs[3].params.expectedItem, { stateId, ref: "f-todo" }, "the live check preserves the observed ref through dispatch")
+      method === "click_ref" || method === "ax_action" || method === "selected_items" || (method === "press_key" && params.key === "cmd+o"))
+    assert.deepEqual(inputs.map(({ method }) => method), ["selected_items", "ax_action", "selected_items", "press_key"])
+    assert.deepEqual(inputs[1].params, { stateId, ref: "f-todo", action: "select_finder_row" })
+    assert.deepEqual(inputs[3].params.expectedItem, { stateId, ref: "f-todo", name: "TODO.txt" }, "dispatch rechecks both the observed ref and filename")
     assert.deepEqual(nativeCalls().filter(({ event }) => event === "open_dispatched").map(({ name }) => name), ["TODO.txt"])
 
     const document = await client.callTool({ name: "computer_observe", arguments: { appName: "TextEdit" } })
@@ -429,6 +434,20 @@ test("Desktop TODO: select in Finder, verify and read in TextEdit, then save and
   })
 })
 
+test("named Open can resolve a Finder row omitted from a small observation and ignores other windows", async () => {
+  setFinder({ otherWindow: true })
+  await withServer(["Finder", "TextEdit"], desktopEnv, async (client) => {
+    policy.setTask("flow", desktopRequest, "msg-small-view")
+    await showDesktop(client)
+    const small = await client.callTool({ name: "computer_observe", arguments: { appName: "Finder", maxNodes: 25 } })
+    assert.notEqual(small.isError, true, body(small))
+    assert.doesNotMatch(body(small), /TODO\.txt/)
+    const open = await openTodo(client)
+    assert.notEqual(open.isError, true, body(open))
+    assert.deepEqual(nativeCalls().filter(({ event }) => event === "open_dispatched").map(({ name }) => name), ["TODO.txt"])
+  })
+})
+
 test("named Open reports the actual selection failure and waits for a change before retrying", async () => {
   setFinder({ selection: ["f-todo", "f-private"] })
   await withServer(["Finder", "TextEdit"], desktopEnv, async (client) => {
@@ -446,10 +465,10 @@ test("named Open reports the actual selection failure and waits for a change bef
       assert.match(body(refused), new RegExp(`${reason}:`))
       assert.doesNotMatch(body(refused), /Personal|does not name/)
       assert.equal(policy.taskStateFor("flow")?.awaitingItem, undefined)
-      const clicks = nativeCalls().filter(({ method }) => method === "click_ref").length
+      const selections = nativeCalls().filter(({ method, params }) => method === "ax_action" && params.action === "select_finder_row").length
       const unchanged = await openTodo(client)
       assert.match(body(unchanged), new RegExp(`${reason}: The screen and selection are unchanged`))
-      assert.equal(nativeCalls().filter(({ method }) => method === "click_ref").length, clicks)
+      assert.equal(nativeCalls().filter(({ method, params }) => method === "ax_action" && params.action === "select_finder_row").length, selections)
     }
     assert.ok(!nativeCalls().some(({ method, params }) => method === "press_key" && params.key === "cmd+o"))
 
@@ -468,7 +487,7 @@ test("native Open rechecks selection at dispatch and an unchanged retry never re
     const refused = await openTodo(client)
     assert.equal(refused.isError, true)
     assert.match(body(refused), /selection_changed: Finder's live selection did not match at dispatch/)
-    assert.ok(!nativeCalls().some(({ method }) => method === "click_ref"), "don't click the already selected file")
+    assert.ok(!nativeCalls().some(({ method }) => method === "click_ref" || method === "ax_action"), "don't reselect the already selected file")
 
     const observed = await client.callTool({ name: "computer_observe", arguments: { appName: "Finder" } })
     assert.notEqual(observed.isError, true, body(observed))
@@ -501,7 +520,7 @@ test("a filename reply narrows an ambiguous Finder match while preserving the or
     const ambiguous = await openTodo(client)
     assert.equal(ambiguous.isError, true)
     assert.match(body(ambiguous), /ambiguous_item:/)
-    assert.ok(!nativeCalls().some(({ method }) => method === "click_ref" || method === "selected_items"))
+    assert.ok(!nativeCalls().some(({ method }) => method === "click_ref" || method === "ax_action" || method === "selected_items"))
     const before = policy.taskStateFor("flow")
     assert.equal(before?.awaitingItem, true)
 
