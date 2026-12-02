@@ -43,14 +43,15 @@ test("a desktop turn tells the model what the user asked for and how to request 
   assert.doesNotMatch(safetyInstructions(options, tools, false), /The user is asking you to use Supervised Computer Use for this task/)
 })
 
-test("approved desktop tools are direct, with their full schemas outside the Code Mode catalog", () => {
+test("approved desktop tools use Code Mode and look up schemas only as needed", () => {
   const options = resolveOptions({ enabled: true })
-  assert.equal(mcpServerConfig(options).codemode, false)
+  assert.equal(mcpServerConfig(options).codemode, true)
   const tools = new Map([
     ["computer_ctl_request_access", "tools.computer_ctl.request_access"],
-    ["computer_core_computer_launch_app", "computer_core_computer_launch_app"],
+    ["computer_core_computer_press", "tools.computer_core.computer_press"],
   ])
   const instructions = safetyInstructions(options, tools, false, true)
-  assert.match(instructions, /argument schemas are on the direct tool list/)
-  assert.doesNotMatch(instructions, /Start by requesting app approval|tools\.computer_core\./)
+  assert.match(instructions, /use `search` in the `computer_core` namespace with the exact tool name/)
+  assert.match(instructions, /tools\.computer_core\.computer_press with \{ name, open: true \}/)
+  assert.doesNotMatch(instructions, /Start by requesting app approval|Call the listed `computer_core_\*` tools directly/)
 })

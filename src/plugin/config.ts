@@ -99,8 +99,7 @@ export function mcpServerConfig(options: Options) {
     type: "local" as const,
     command: [options.command, ...options.args],
     environment: options.env,
-    // Show every approved tool and its schema on the model's direct tool list.
-    codemode: false,
+    codemode: true,
     disabled: !options.enabled,
   }
 }

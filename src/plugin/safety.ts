@@ -11,7 +11,8 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
   const press = core("press")
   const verify = core("expect")
   const read = core("read_text")
-  const hasCoreTools = [...tools.keys()].some((id) => id.startsWith(`${SERVER_NAME}_`))
+  const corePaths = [...tools].filter(([id]) => id.startsWith(`${SERVER_NAME}_`)).map(([, path]) => path)
+  const codeMode = corePaths.some((path) => path.startsWith("tools."))
   const approval = request?.startsWith("tools.") ? `call \`execute\` and invoke \`${request}\`` : `call \`${request}\``
   const grounding = [press, core("click_ref"), core("click_text"), core("click_cell")].filter(Boolean).join(" → ")
   return [
@@ -19,8 +20,9 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
     released && "- Screen control was released for this turn. Stop the desktop task until the user sends a new message.",
     !released && (computerUse || options.enabled) &&
       `- ${computerUse ? DESKTOP_REQUEST_INSTRUCTION : "Computer use is on for requests to act in native apps."} Use computer use for the desktop steps, including finding and opening items the user named. If approval or tools are unavailable or declined, report the blocker without switching to shell or file tools.`,
-    request && !released && !hasCoreTools && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: ${approval}. Skip tool discovery; the approval tool is already available. Put app names in apps and any user-named items in optional targets. Preserve filename extensions the user gives.`,
-    hasCoreTools && "- The `computer_core_*` tools and their argument schemas are on the direct tool list. Call them directly.",
+    request && !released && !corePaths.length && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: ${approval}. Skip tool discovery; the approval tool is already available. Put app names in apps and any user-named items in optional targets. Preserve filename extensions the user gives.`,
+    codeMode && "- Use the desktop tools in `execute` under `tools.computer_core`. For a needed schema missing from the catalog preview, use `search` in the `computer_core` namespace with the exact tool name.",
+    !codeMode && corePaths.length && "- Call the listed `computer_core_*` tools directly.",
     "- Use computer use for native GUI apps. Browsers are view-only; use an available browser integration for web tasks.",
     "- Never open, click or change macOS privacy, security or permission settings (Privacy & Security, Accessibility, Screen Recording, passwords, users, login items, sharing), not even your own access: they are blocked, and only the user may change them. If a permission is missing, say so and stop.",
     press && `- Use ${press} with { name, open: true } to select and open a uniquely named item. Verify that it opened in the destination app before reading it.`,

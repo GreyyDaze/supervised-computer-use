@@ -55,6 +55,7 @@ const desktopSkillID = Skill.ID.make("supervised-computer-use")
 async function setupPlugin(ctx: SetupContext) {
     const options = resolveOptions((ctx as unknown as { options?: unknown }).options)
     const state: MutableState = { enabled: options.enabled }
+    const holdsScreen = (sessionID: string) => state.enabled && activeLock()?.sessionID === sessionID
     clearStaleSession()
     trace("setup:options", { enabled: options.enabled, profile: options.profile })
 
@@ -248,6 +249,11 @@ async function setupPlugin(ctx: SetupContext) {
       // OpenCode defaults to allow. App grants still require a human decision when
       // this plugin is loaded without an ask rule, or an old approval was saved.
       if (event.action === APP_ACCESS_ACTION && event.effect === "allow") event.effect = "ask"
+      if (event.action.startsWith(`${SERVER_NAME}_`) && event.effect !== "deny" &&
+          (!holdsScreen(event.sessionID) || taskStateFor(event.sessionID)?.released)) {
+        event.effect = "deny"
+        event.message = "Request app approval and acquire screen control before using desktop tools."
+      }
     })
     const toolRegistration = await ctx.tool.transform((editor) => {
       editor.namespace({
@@ -256,6 +262,14 @@ async function setupPlugin(ctx: SetupContext) {
       })
       for (const tool of createTools(ctx as unknown as CtxLike, () => state.enabled)) {
         editor.add(tool as never)
+      }
+      // Show the usual first actions; OpenCode can find the other schemas on demand.
+      for (const name of ["computer_launch_app", "computer_observe", "computer_press"]) {
+        editor.update(`${SERVER_NAME}_${name}`, (tool) => {
+          const codemode = tool.options?.codemode
+          if (!codemode) return
+          tool.options = { ...tool.options, codemode: { ...(typeof codemode === "object" ? codemode : {}), pinned: true } }
+        })
       }
     })
 
@@ -301,7 +315,7 @@ async function setupPlugin(ctx: SetupContext) {
           break
         }
       }
-      const hasScreen = state.enabled && !released && activeLock()?.sessionID === sessionID
+      const hasScreen = !released && holdsScreen(sessionID)
       const tools = new Map<string, string>()
       for (const id of Object.keys(event.tools)) {
         if (id.startsWith(`${SERVER_NAME}_`) && !hasScreen) delete event.tools[id]
@@ -309,8 +323,9 @@ async function setupPlugin(ctx: SetupContext) {
       }
       const catalog = Object.hasOwn(event.tools, "execute") ? await ctx.tool.list() : []
       for (const tool of catalog) {
-        if (tool.options?.codemode && tool.options.namespace === NAMESPACE && !tools.has(tool.id)) {
-          tools.set(tool.id, `tools.${NAMESPACE}.${tool.name}`)
+        const namespace = tool.options?.namespace
+        if (tool.options?.codemode && (namespace === NAMESPACE || hasScreen && namespace === SERVER_NAME) && !tools.has(tool.id)) {
+          tools.set(tool.id, `tools.${namespace}.${tool.name}`)
         }
       }
       event.system.push({ type: "text", text: safetyInstructions({ ...options, enabled: state.enabled }, tools, released, desktopTask) })

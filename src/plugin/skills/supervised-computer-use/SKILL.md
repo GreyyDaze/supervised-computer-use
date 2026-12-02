@@ -12,7 +12,7 @@ compatibility: OpenCode 2.4.2 or newer on macOS, with the Supervised Computer Us
 
 In Code Mode, call the pinned `tools.computer_ctl.request_access` tool inside `execute`. When tools are offered directly, call `computer_ctl_request_access` with the same arguments. Pass the names of the apps needed for the task in `apps`. In optional `targets`, pass only item names supplied by the user, preserving any filename extensions. The plugin also extracts names from the user's request. Request the apps you need together. If another app turns out to be necessary, request access before inspecting or operating it.
 
-Wait for the approval result. Check which apps and items it covers and whether the session holds screen control. If the user declines or another session holds the screen, report that blocker. Session approvals may be reusable on a later task; start that task with `request_access` again so it can acquire screen control. After approval, OpenCode lists the desktop tools and their schemas directly as `computer_core_*`. Call those tools directly; there is no catalog search step.
+Wait for the approval result. Check which apps and items it covers and whether the session holds screen control. If the user declines or another session holds the screen, report that blocker. Start each new task with `request_access` to acquire screen control, even when app approvals can be reused.
 
 ## Setup and tool names
 
@@ -22,10 +22,10 @@ Wait for the approval result. Check which apps and items it covers and whether t
 |---|---|---|
 | Request approval | `tools.computer_ctl.request_access` | `computer_ctl_request_access` |
 | Check approvals and screen control | `tools.computer_ctl.status` | `computer_ctl_status` |
-| Open an approved app | — | `computer_core_computer_launch_app` |
+| Open an approved app | `tools.computer_core.computer_launch_app` | `computer_core_computer_launch_app` |
 | Release the screen | `tools.computer_ctl.release` | `computer_ctl_release` |
 
-The steps below use short MCP names such as `computer_observe`. In OpenCode, call the corresponding direct tool, e.g. `computer_core_computer_observe`.
+After approval, launch, observe, and press are pinned in the Code Mode catalog. The steps below use short MCP names such as `computer_observe`; the corresponding path inside `execute` is `tools.computer_core.computer_observe`. If a needed schema is missing from the preview, look it up by exact name, e.g. `search({ namespace: "computer_core", query: "computer_read_text", limit: 1 })`. When OpenCode offers desktop tools directly, use the listed `computer_core_*` names.
 
 ## Choose the right interface
 

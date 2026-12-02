@@ -49,7 +49,7 @@ If setup finds an old permission entry from before the launcher update, it asks 
 ### OpenCode
 
 1. Submit a task, e.g. `/supervised-computer-use In TextEdit, make a new document that says hello`. Once macOS permissions are set up, this works in a new session without `/supervised-computer-use on`.
-2. OpenCode lists the apps that still need approval above **Allow once** and **Reject** in the terminal. One request can list several apps. After approval, all enabled desktop tools and their argument schemas appear directly in the model's tool list.
+2. OpenCode lists the apps that still need approval above **Allow once** and **Reject** in the terminal. One request can list several apps. After approval, the desktop tools are available in Code Mode. Launch, observe, and press are pinned; other schemas can be looked up as needed.
 3. When a task is done, the agent releases the screen. App approval lasts for the session, so a later task in that session can reuse it. Press **Esc** any time to stop it fully.
 
 Commands:
