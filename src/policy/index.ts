@@ -15,9 +15,13 @@ import {
 
 export type { ControlLevel, Grant } from "./permissions.ts"
 export {
-  clarifyTaskItem, expectItemClarification, markTaskReleased, setTask, setTargets,
+  clarifyTaskItem, continueTask, expectItemClarification, markTaskReleased, setTask, setTargets,
   startNewBudget, taskFor, taskStartedAt, taskStateFor,
 } from "./task.ts"
+export {
+  BUDGET_LIMITS, budgetFor, clearTaskBudget, describeBudget, parseBudgetArgs, setBudget,
+  type Budget,
+} from "./budget.ts"
 export type { LockRecord } from "./lock.ts"
 
 export interface AccessRequest {

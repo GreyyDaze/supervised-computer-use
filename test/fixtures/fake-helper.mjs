@@ -105,6 +105,7 @@ const todoText = "Water the plants\nReturn library books\n"
 let finderFolder = "Home"
 let finderSelection = []
 let openDocument
+let openPreview
 let reminderDraft
 const savedReminders = []
 let liveState
@@ -283,6 +284,7 @@ const handlers = {
       window.state !== "minimized" || includeState && approvedPids.includes(window.pid)) : [
       { windowId: 1, pid: 101, owner: "TextEdit", title: openDocument ?? "Untitled" },
       { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
+      ...(openPreview ? [{ windowId: 99, pid: 99, owner: "Quick Look", title: "Quick Look" }] : []),
     ],
   }),
   window_target: targetWindow,
@@ -298,6 +300,17 @@ const handlers = {
   activate_app: ({ pid }) => {
     if (desktopTodo) frontmost = apps.find((app) => app.pid === pid) ?? frontmost
     return { activated: pid }
+  },
+  open_item_in_app: (params) => {
+    const item = params.expectedItem ?? params
+    checkRef(item.stateId, item.ref)
+    if (!["TODO.txt", "black.svg"].includes(item.name)) {
+      throw Object.assign(new Error("The named item does not match the selection."), { code: "selection_changed" })
+    }
+    if (params.mode === "preview") openPreview = true
+    else openDocument = item.name
+    frontmost = apps.find((app) => app.name === (params.appName ?? "TextEdit")) ?? frontmost
+    return { opened: true, app: params.mode === "preview" ? "Quick Look" : params.appName ?? null }
   },
   type_text: (params) => {
     if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })

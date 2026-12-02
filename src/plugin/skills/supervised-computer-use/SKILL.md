@@ -8,9 +8,9 @@ compatibility: OpenCode 2.4.2 or newer on macOS, with the Supervised Computer Us
 
 ## Start with app approval
 
-Read the task before requesting access: where is the source, where should the result go, and which apps will you touch? Request only those apps together with `tools.computer_ctl.request_access` in `execute` (or `computer_ctl_request_access` when listed directly). Pass item names the user supplied in `targets`; keep filename extensions. Wait until this session holds screen control, and request any extra app before using it. Start each task this way, even when approvals can be reused.
+Read the task first: name the source, the destination, and the apps involved. Check `computer_ctl.status`. If those apps are already approved in this session, reuse them; `request_access` then only takes screen control and shows no new prompt. For new apps, call `tools.computer_ctl.request_access` in `execute` (or `computer_ctl_request_access` directly) with them in `apps` and any user-supplied item names in `targets`. Keep filename extensions. Wait for screen control before acting.
 
-Mention setup only if it blocks the task. Let the user change permissions.
+Mention setup only if it blocks the task. Let the user change permissions. If approval or a confirmation is refused, stop the blocked step. Do not retry it or switch to shell, file, or other tools. If you hold the screen, release it. Say what was blocked and ask the user how to proceed.
 
 After approval, use the tools under `tools.computer_core` in `execute`, or the listed `computer_core_*` tools when offered directly. Launch, observe, and press are pinned. Look up other schemas by exact name only when you need them.
 
@@ -32,6 +32,7 @@ Split the batch wherever you need a fresh look, such as after switching apps or 
 ## Open items and manage windows
 
 - Go to the location the user gave. Open a uniquely named item with `computer_press({ appName, name, open: true })`. Use the supplied name or stem; never guess from a masked label, size, type, or position. If the name is still ambiguous, ask. If selection cannot be verified after a fresh look, ask the user to open the item.
+- For a named file, `computer_open_item({ name, mode: "edit" })` opens its source in a text editor; `mode: "preview"` uses Quick Look; `appName` chooses another app. Use this when the system default is the wrong app for the task. Verify the returned window before reading or changing the file.
 - Check that the item opened in the approved app before using `computer_read_text({ ref })` on its contents. If the window is still loading, use `computer_wait_for_window`. Private text appears as `[text]`; read only the named item the user needs.
 - Pick a window ID with `computer_list_windows`. Use `computer_window_action` to focus, minimize, restore, maximize, enter full screen, or close; `computer_set_window_bounds` for exact bounds; `computer_place_window` and `computer_list_displays` for placement. Check the result and get fresh refs after moving or switching windows. For `needs_user`, let the user handle the dialog.
 

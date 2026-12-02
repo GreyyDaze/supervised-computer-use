@@ -52,7 +52,7 @@ import {
   type AppInfo,
   type Policy,
 } from "./security.ts"
-import { auditDecision, expectItemClarification, grantAccess, revokeSession } from "../policy/index.ts"
+import { auditDecision, budgetFor, expectItemClarification, grantAccess, revokeSession } from "../policy/index.ts"
 import {
   HIDDEN,
   maskSecrets,
@@ -81,7 +81,7 @@ const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
 /** A smaller tool set, opt-in with COMPUTER_USE_TOOLS=core. By default every tool is listed:
  *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
 export const CORE_TOOLS = new Set([
-  "computer_launch_app", "computer_observe", "computer_press", "computer_click_ref", "computer_ax_action",
+  "computer_launch_app", "computer_open_item", "computer_observe", "computer_press", "computer_click_ref", "computer_ax_action",
   "computer_type", "computer_key", "computer_scroll", "computer_find_text", "computer_click_text",
   "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
   "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
@@ -114,9 +114,11 @@ function typedByAgent(needle: string | undefined): boolean {
   return !!lower && [...typedTexts].some((typed) => typed.includes(lower))
 }
 
-const maxSteps = Number(process.env.COMPUTER_USE_MAX_STEPS ?? 40)
-const timeoutMs = Number(process.env.COMPUTER_USE_TIMEOUT_MS ?? 300_000)
-const sessionBudget = new SessionBudget(maxSteps, timeoutMs)
+function limitsFor(budget: ReturnType<typeof budgetFor>) {
+  return budget ? { steps: budget.steps, time: budget.seconds * 1000 } : { steps: Infinity, time: Infinity }
+}
+const startingLimits = limitsFor(budgetFor())
+const sessionBudget = new SessionBudget(startingLimits.steps, startingLimits.time)
 /** Inside a wait tool, its polls are free: the wait itself was charged once. */
 const insideWait = new AsyncLocalStorage<true>()
 const watchdog = new Watchdog()
@@ -131,6 +133,8 @@ function chargeStep(): void {
   if (key !== budgetKey) {
     if (budgetKey !== undefined) auditCore({ kind: "new_budget", sessionID: policy.sessionID })
     budgetKey = key
+    const limits = limitsFor(budgetFor(policy.sessionID))
+    sessionBudget.configure(limits.steps, limits.time)
     sessionBudget.reset()
     watchdog.reset()
     failedOpens.clear()
@@ -366,8 +370,29 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
       const owner = stateOwner(params)
       return owner ? [await appForPid(owner), ...(await inputTarget())] : []
     }
+    case "click":
+    case "drag": {
+      // A screenshot frame has no app of its own. Hit-test the planned point so the gate
+      // checks the app the click actually reaches, instead of an arbitrary observed app.
+      if (pidParam(params, "targetPID")) return await inputTarget()
+      const info = await bridge.call<ElementInfo>("element_at_point", {
+        frameId: params.frameId,
+        x: method === "drag" ? params.x1 : params.x,
+        y: method === "drag" ? params.y1 : params.y,
+      }).catch(() => undefined)
+      if (info && info.found !== false && typeof info.pid === "number" && info.pid > 0) return [await appForPid(info.pid)]
+      return await inputTarget()
+    }
     case "launch_app":
       return typeof params.identifier === "string" ? [await appForIdentifier(params.identifier)] : []
+    case "open_item_in_app": {
+      const owner = stateOwner(params)
+      const apps = owner ? [await appForPid(owner)] : []
+      const identifier = typeof params.appName === "string" ? params.appName
+        : params.mode === "edit" ? "TextEdit" : undefined
+      if (identifier && params.mode !== "preview") apps.push(await appForIdentifier(identifier))
+      return apps
+    }
     case "activate_app": {
       const pid = pidParam(params, "pid")
       return pid ? [await appForPid(pid)] : []
@@ -676,9 +701,9 @@ async function guardedCallInner<T>(
       lastStateId = undefined
       lastObservedPid = undefined
       latestStateByPid.clear()
-    } else if (method === "press_key") {
-      const { expectedItem: _untrusted, ...keyParams } = params
-      nativeParams = expected ? { ...keyParams, expectedItem: expected } : keyParams
+    } else if (method === "press_key" || method === "open_item_in_app") {
+      const { expectedItem: _untrusted, ...verifiedParams } = params
+      nativeParams = expected ? { ...verifiedParams, expectedItem: expected } : verifiedParams
     }
     const result = await bridge.call<T>(method, nativeParams)
     if (method === "get_app_state" && params.scratch !== true) {
@@ -914,6 +939,7 @@ function actionText(method: string, params: Record<string, unknown>): string {
     case "press_key": return `press ${String(params.key ?? "")}`
     case "type_text": return "type text"
     case "ax_action": return String(params.action ?? "press")
+    case "open_item_in_app": return `open ${String(params.name ?? "item")} in ${String(params.appName ?? params.mode ?? "default app")}`
     case "window_action": return `${String(params.action).replaceAll("_", " ")} window ${String(params.windowId)}`
     default: return method.replace("_ref", "")
   }
@@ -2022,7 +2048,9 @@ server.registerTool(
     const policy = loadPolicy()
     return text({
       stepsUsed: sessionBudget.used,
-      maxSteps,
+      maxSteps: sessionBudget.unlimited ? null : sessionBudget.maxSteps,
+      timeoutMs: sessionBudget.unlimited ? null : sessionBudget.timeoutMs,
+      unlimited: sessionBudget.unlimited,
       left: sessionBudget.remaining,
       budgetNote: "The budget counts computer actions and the time they run, not thinking. Only the user can start a new one.",
       stuck: watchdog.stuck,
@@ -2069,7 +2097,7 @@ const windowOutcomeSchema = z.object({
 })
 const windowResultSchema = windowOutcomeSchema.extend({
   windowId: windowIdSchema,
-  budgetLeft: z.object({ steps: z.number().int(), seconds: z.number().int() }),
+  budgetLeft: z.object({ steps: z.number().int().nullable(), seconds: z.number().int().nullable() }),
 })
 
 server.registerTool(
@@ -2360,17 +2388,13 @@ function matchingItems(snapshot: Snapshot, targets: string[], finder: boolean) {
   })
 }
 
-async function openNamedItem(name: string, targetPID: number, appName?: string) {
+/** Find one uniquely named list item in the app's current view. Shared by Open and Open in app. */
+async function namedListItem(name: string, targetPID: number, appName?: string) {
   const policy = loadPolicy()
   const scope = taskScope(policy.task, policy.targets, policy.clarifiedTargets)
   const targets = scope.targets.filter((target) => matchesItemName(name, target) || matchesItemName(target, name))
-  const method = "press_key"
-  const openParams = { key: "cmd+o", targetPID }
-  if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
+  if (!targets.length) refuseItem("unnamed_list_item", "press_key", policy)
   const app = await appForPid(targetPID)
-  const access = decide(method, openParams, [app], policy)
-  if (!access.ok) throw new Error(access.message)
-  if (!targets.length) refuseItem("unnamed_list_item", method, policy)
   const finder = isFinder(app)
 
   // An item can have several AX nodes (row, cell, name). Count it once and never
@@ -2386,13 +2410,22 @@ async function openNamedItem(name: string, targetPID: number, appName?: string) 
     })).stateId
     matches = matchingItems(snapshots.get(stateId)!, targets, finder)
   }
-  if (matches.length > 1) refuseItem("ambiguous_item", method, policy)
+  if (matches.length > 1) refuseItem("ambiguous_item", "press_key", policy)
   const match = matches[0]
   if (!match || !matchesItemName(match.label, name)) {
     throw new Error("item_not_found: The named item is not in this view. Look in the location the user gave; if it is still missing, report that.")
   }
+  return { policy, app, finder, stateId, item: match.item, label: match.label }
+}
 
-  const { item, label } = match
+async function openNamedItem(name: string, targetPID: number, appName?: string) {
+  const { policy, app, finder, stateId, item, label } = await namedListItem(name, targetPID, appName)
+  const method = "press_key"
+  const openParams = { key: "cmd+o", targetPID }
+  if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
+  const access = decide(method, openParams, [app], policy)
+  if (!access.ok) throw new Error(access.message)
+
   const expected = { stateId, ref: item.ref, name: label }
   const key = `${targetPID}:${label.normalize("NFC").toLowerCase()}`
   const selection = await readSelection(targetPID, expected)
@@ -2515,6 +2548,81 @@ server.registerTool(
     try {
       const params = { stateId, ref, button, count, modifiers, targetPID }
       return withChanges(await guardedCall("click_ref", params), params)
+    } catch (error) {
+      return failure(error)
+    }
+  },
+)
+
+server.registerTool(
+  "computer_open_item",
+  {
+    description:
+      "Open a uniquely named file or list item in a chosen app. Use mode 'edit' to open its source in a text editor, 'preview' for Quick Look, or 'default' for the system handler. Pass appName to choose another app. Verifies the item's live selection before opening and waits for the destination window.",
+    inputSchema: {
+      name: z.string().describe("The exact filename or item name the user gave."),
+      mode: z.enum(["edit", "preview", "default"]).default("default"),
+      appName: z.string().optional().describe("App name or bundle id, e.g. TextEdit or Preview."),
+      pid: z.number().int().optional().describe("Pid of the app holding the item, usually Finder."),
+      timeoutMs: z.number().int().default(5000).describe("How long to wait for the destination window."),
+    },
+  },
+  async ({ name, mode, appName, pid, timeoutMs }) => {
+    try {
+      return await asOneStep(async () => {
+        const sourcePID = pid ?? (appName ? undefined : lastObservedPid)
+        if (!sourcePID) throw new Error("Observe the Finder window holding the item first, or pass its pid.")
+        const { policy, finder, stateId, item, label } = await namedListItem(name, sourcePID, appName)
+        if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
+        const identifier = appName ?? (mode === "edit" ? "TextEdit" : undefined)
+
+        const expected = { stateId, ref: item.ref, name: label }
+        const selection = await readSelection(sourcePID, expected)
+        if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", "press_key", policy)
+        if (!selection.items?.[0]?.matchesRef) {
+          requireCurrentTask(policy)
+          if (finder && item.role === "AXRow" && refTarget(expected)?.inFinderFileList) {
+            await guardedCall("ax_action", { stateId, ref: item.ref, action: "select_finder_row" })
+          } else {
+            await guardedCall("click_ref", { stateId, ref: item.ref, targetPID: sourcePID, button: "left", count: 1 })
+            await sleep(100)
+          }
+        }
+
+        const nativeParams = {
+          stateId, ref: item.ref, targetPID: sourcePID, name: label, mode,
+          ...(identifier ? { appName: identifier } : {}),
+        }
+        let opened: Record<string, unknown>
+        try {
+          opened = await guardedCall("open_item_in_app", nativeParams, expected)
+        } catch (error) {
+          if (!identifier || !/not approved/.test(error instanceof Error ? error.message : String(error))) throw error
+          if (!(await approveAppForSession(identifier))) throw error
+          opened = await guardedCall("open_item_in_app", nativeParams, expected)
+        }
+
+        const stem = label.replace(/\.[^.]+$/, "")
+        const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 30_000)
+        let found: { windowId?: number; owner?: string; title?: string } | undefined
+        while (Date.now() < deadline) {
+          const listed = await insideWait.run(true, () => guardedCall<{
+            windows: Array<{ windowId?: number; owner?: string; title?: string }>
+          }>("list_windows"))
+          found = listed.windows.find((window) => {
+            const title = window.title ?? ""
+            if (mode === "preview" && (title.toLowerCase().includes("quick look") || title.includes(label))) return true
+            if (title.includes(label) || title.includes(stem)) return true
+            return !!identifier && window.owner?.toLowerCase().includes(identifier.toLowerCase().split(".").pop() ?? "")
+          })
+          if (found) break
+          await sleep(200)
+        }
+        return withBudget({
+          opened: true, name: label, mode, app: opened.app ?? null,
+          window: found ? { windowId: found.windowId, owner: maskSecrets(found.owner ?? ""), title: shieldWindowTitle(found.title) } : null,
+        })
+      })
     } catch (error) {
       return failure(error)
     }
@@ -2905,7 +3013,8 @@ server.registerTool(
   async ({ steps, retry }) => {
     try {
       const validated = validateSteps(steps)
-      const budget = new StepBudget(maxSteps, timeoutMs)
+      const capped = limitsFor(budgetFor(loadPolicy().sessionID))
+      const budget = new StepBudget(capped.steps, capped.time)
       const results: Array<Record<string, unknown>> = []
       const attempts = 1 + (retry?.count ?? 0)
 

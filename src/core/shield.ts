@@ -421,14 +421,14 @@ export function targetOpen(nodes: AXNode[], scope: Scope): boolean {
   })
 }
 
-/** May the model read this element's text? Only for a read task, only on its named item. */
+/** May the model read this element's text? Only on a named item the task needs to read or change. */
 export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: true } | { ok: false; reason: string } {
-  // A task that names an item may read that item, whatever its verb ("add the items in the TODO file").
+  // Editing a named item needs its text too ("resize the black.svg file", "add items to the TODO").
   if (scope.kind !== "read" && scope.targets.length === 0) {
     return {
       ok: false,
       reason:
-        "This task does not ask to read anything, so text stays hidden. Work from refs, roles and control names. If the user wants something read, they say so in their request.",
+        "This task does not name an item to read or change, so text stays hidden. Work from refs, roles and control names. If the user wants something read or edited, they should name it in the request.",
     }
   }
   if (scope.targets.length === 0) {

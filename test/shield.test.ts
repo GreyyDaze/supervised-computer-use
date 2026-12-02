@@ -145,6 +145,22 @@ test("reads: only when the task asks to read or names the item, and only on that
   assert.equal(shield.inputAllowed(notes(), shield.taskScope("Create a note")).ok, true)
 })
 
+test("reads: editing a named file allows reading it once open, other text stays hidden", () => {
+  const scope = shield.taskScope("Resize the black SVG file on the desktop to 200x200, then preview it.")
+  assert.deepEqual(scope.targets, ["black"], "the file the user named is in scope")
+  const source = [
+    { ref: "body", role: "AXTextArea", value: '<svg width="100" height="100"></svg>' },
+    { ref: "win", role: "AXWindow", title: "black.svg", children: ["body"] },
+  ]
+  assert.equal(shield.readAllowed(source, "body", scope).ok, true, "editing needs the source text")
+  const other = [
+    { ref: "body", role: "AXTextArea", value: '<svg width="100"></svg>' },
+    { ref: "win", role: "AXWindow", title: "Personal.svg", children: ["body"] },
+  ]
+  assert.equal(shield.readAllowed(other, "body", scope).ok, false)
+  assert.equal(shield.readAllowed(source, "body", shield.taskScope("Create a note")).ok, false)
+})
+
 // ---------------------------------------------------------------------------
 // The real server
 // ---------------------------------------------------------------------------

@@ -59,6 +59,16 @@ export function setTask(sessionID: string, task: string, turn?: string, targets?
   save(Object.fromEntries([...entries, [sessionID, record]]))
 }
 
+/** A bare continuation keeps the user's task and its budget; only the turn changes. */
+export function continueTask(sessionID: string, turn: string): boolean {
+  const tasks = load()
+  const current = tasks[sessionID]
+  if (!current?.task) return false
+  const { awaitingItem: _answered, ...rest } = current
+  save({ ...tasks, [sessionID]: { ...rest, turn, released: false } })
+  return true
+}
+
 /** Set the named items without touching the task or its budget. */
 export function setTargets(sessionID: string, targets: string[]): void {
   if (!sessionID) return

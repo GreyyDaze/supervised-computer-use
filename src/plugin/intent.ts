@@ -1,4 +1,4 @@
-import { clarifyTaskItem, setTask, taskStateFor } from "../policy/index.ts"
+import { clarifyTaskItem, continueTask, setTask, taskStateFor } from "../policy/index.ts"
 
 export const COMPUTER_USE_REQUEST = "supervised-computer-use"
 
@@ -96,6 +96,9 @@ export function updateTaskFromMessages(sessionID: string, messages: unknown): st
   if (!sessionID) return intent
   const current = taskStateFor(sessionID)
   if (current?.turn === turn) return current.task
+  // A continuation reply is not a new request: keep the task, its named items, and its budget.
+  if (current?.task && !computerUse && /^(continue|go on|carry on|resume|go ahead|proceed|yes|ok(?:ay)?|y)\s*[.!]?$/i.test(intent) &&
+      continueTask(sessionID, turn)) return current.task
   if (current?.task && !computerUse) {
     const name = clarifiedName(intent, current.awaitingItem)
     if (name && clarifyTaskItem(sessionID, current, turn, name)) return current.task

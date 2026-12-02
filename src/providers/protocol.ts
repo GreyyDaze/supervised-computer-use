@@ -73,6 +73,7 @@ export const NATIVE_METHODS: readonly string[] = [
   "place_window",
   "capture_window",
   "launch_app",
+  "open_item_in_app",
   "activate_app",
   "prune_frames",
   "get_app_state",

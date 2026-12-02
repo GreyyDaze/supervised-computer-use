@@ -16,7 +16,10 @@ import { DESKTOP_REQUEST_INSTRUCTION, safetyInstructions } from "./safety.ts"
 import { COMPUTER_USE_REQUEST, isDesktopRequest, updateTaskFromMessages } from "./intent.ts"
 import { sourcePath } from "../paths.ts"
 import { loadMode, saveMode, MODES, type Mode } from "../core/gate.ts"
-import { checkAccess, clearStaleSession, markTaskReleased, policyStatus, revokeSession, startNewBudget, taskStateFor } from "../policy/index.ts"
+import {
+  budgetFor, checkAccess, clearStaleSession, clearTaskBudget, describeBudget, markTaskReleased,
+  parseBudgetArgs, policyStatus, revokeSession, setBudget, startNewBudget, taskStateFor,
+} from "../policy/index.ts"
 import { active as activeLock } from "../policy/lock.ts"
 import { describe, describePermissionError, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
 import {
@@ -128,10 +131,11 @@ async function setupPlugin(ctx: SetupContext) {
       for (const name of [OPENCODE_COMMAND, "computer-use"]) editor.add({
         name,
         description: name === OPENCODE_COMMAND
-          ? "Submit a supervised desktop task, or use on, off, release, or status"
+          ? "Submit a supervised desktop task, or use on, off, release, status, reset, or budget"
           : `Alias for /${OPENCODE_COMMAND}`,
         execute: async ({ sessionID, prompt, delivery }) => {
-          const action = prompt.text.trim().toLowerCase() || "status"
+          const raw = prompt.text.trim()
+          const action = raw.toLowerCase() || "status"
           let text: string
 
           // The safety gate mode is the user's choice, set only here and from the CLI.
@@ -142,6 +146,31 @@ async function setupPlugin(ctx: SetupContext) {
             else {
               saveMode(wanted as Mode)
               text = `Safety gate mode: ${wanted}. Permission changes, purchases and passwords stay blocked in every mode.`
+            }
+            await post(sessionID, `/${name} ${action}\n${text}`)
+            return
+          }
+
+          if (action === "budget" || action.startsWith("budget ")) {
+            // Only the user can change limits; neither the model nor a tool can reach this.
+            try {
+              const words = raw.slice(6).trim().split(/\s+/).filter(Boolean)
+              if (!words.length) text = describeBudget(sessionID)
+              else {
+                const args = parseBudgetArgs(words)
+                if (args.scope === "clear") {
+                  clearTaskBudget(sessionID)
+                  text = `Task budget override cleared.\n${describeBudget(sessionID)}`
+                } else {
+                  setBudget(args.scope, sessionID, args.steps, args.seconds, args.off)
+                  startNewBudget(args.scope === "global" ? undefined : sessionID)
+                  const label = args.scope === "task" ? "Task" : "Global"
+                  text = args.off ? `${label} budget turned off.\n${describeBudget(sessionID)}` :
+                    `${label} budget set to ${args.steps} steps / ${Math.round(args.seconds ?? 0)}s.\n${describeBudget(sessionID)}`
+                }
+              }
+            } catch (error) {
+              text = error instanceof Error ? error.message : String(error)
             }
             await post(sessionID, `/${name} ${action}\n${text}`)
             return
@@ -328,7 +357,11 @@ async function setupPlugin(ctx: SetupContext) {
           tools.set(tool.id, `tools.${namespace}.${tool.name}`)
         }
       }
-      event.system.push({ type: "text", text: safetyInstructions({ ...options, enabled: state.enabled }, tools, released, desktopTask) })
+      const limits = budgetFor(sessionID)
+      event.system.push({ type: "text", text: safetyInstructions({
+        ...options, enabled: state.enabled,
+        maxSteps: limits?.steps ?? Infinity, timeoutMs: limits ? limits.seconds * 1000 : Infinity,
+      }, tools, released, desktopTask) })
 
       if (!intent || !hasScreen) return
       try {

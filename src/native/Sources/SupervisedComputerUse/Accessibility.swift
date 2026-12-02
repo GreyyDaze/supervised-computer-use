@@ -504,6 +504,25 @@ private func requireSelectedItem(pid: pid_t, expected: AXUIElement) throws {
     }
 }
 
+private func normalizedName(_ text: String) -> String {
+    text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+}
+
+/// The file URL of the verified list row. AXURL resolves Finder's file reference URL to a path.
+func selectedFileURL(_ row: AXUIElement, name: String) throws -> URL {
+    let wanted = normalizedName(name)
+    let fields = childElements(row).filter { attributeString($0, kAXRoleAttribute) == "AXCell" }.flatMap(childElements)
+    let matches = fields.filter {
+        attributeString($0, kAXRoleAttribute) == "AXTextField" &&
+            attributeString($0, kAXValueAttribute).map(normalizedName) == wanted
+    }
+    guard matches.count == 1, let field = matches.first,
+          let url = attribute(field, "AXURL") as? URL, url.isFileURL else {
+        throw CUError.selectionChanged("The selected file's name or location changed before Open. Observe the file list again.")
+    }
+    return url
+}
+
 /// Finder can report the right selection while a posted key does nothing. Invoke its actual Open
 /// menu item, identified by the unmodified Command–O shortcut regardless of the UI language.
 func openFinderFile(_ row: AXUIElement, pid: pid_t, name: String) throws -> Bool {

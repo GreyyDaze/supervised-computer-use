@@ -5,6 +5,7 @@
  * supervised-computer-use doctor              check the macOS helper and permissions
  * supervised-computer-use approve ...         approve apps from your terminal (Freebuff fallback)
  * supervised-computer-use reset [--session <agent>]  start a new step and time budget
+ * supervised-computer-use budget [task|global] <steps> <time>   set step and time limits
  * supervised-computer-use mode [manual|auto|skip]   how often the safety gate asks you
  */
 import { install, parseInstallArgs, report } from "./install/index.ts"
@@ -14,6 +15,9 @@ const USAGE = `Usage:
   supervised-computer-use doctor
   supervised-computer-use approve --session <agent> --apps <App,App> [--task "<your request>"] [--release]
   supervised-computer-use reset [--session <agent>]   start a new step and time budget (all sessions if none given)
+  supervised-computer-use budget [task|global] <steps> <time> | none   (e.g. budget task 80 10m;
+                                                                plain numbers are seconds; 'none' removes limits;
+                                                                'budget clear' removes this session's override)
   supervised-computer-use mode [manual|auto|skip]   (manual: ask before every send/delete/submit;
                                                      auto: ask only when it can't be undone;
                                                      skip: never ask. Permission changes, purchases and
@@ -51,6 +55,31 @@ switch (command) {
     const session = at >= 0 ? rest[at + 1] : rest.find((value) => value.startsWith("--session="))?.slice(10)
     const count = startNewBudget(session)
     console.log(count ? "New computer-use budget started. Tell the agent to continue." : "No session found to reset.")
+    break
+  }
+  case "budget": {
+    const { clearTaskBudget, describeBudget, parseBudgetArgs, setBudget, startNewBudget } = await import("./policy/index.ts")
+    const at = rest.indexOf("--session")
+    const session = at >= 0 ? rest[at + 1] : rest.find((value) => value.startsWith("--session="))?.slice(10)
+    const args = rest.filter((value, index) => value !== "--session" && (at < 0 || index !== at + 1) && !value.startsWith("--session="))
+    try {
+      if (!args.length) {
+        console.log(describeBudget(session))
+        break
+      }
+      const parsed = parseBudgetArgs(args)
+      if (parsed.scope === "clear") {
+        if (!session) throw new Error("`budget clear` needs --session <agent>.")
+        clearTaskBudget(session)
+      } else {
+        setBudget(parsed.scope, session, parsed.steps, parsed.seconds, parsed.off)
+        startNewBudget(parsed.scope === "global" ? undefined : session)
+      }
+      console.log(describeBudget(session))
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error))
+      process.exitCode = 2
+    }
     break
   }
   case "mode": {

@@ -45,8 +45,8 @@ export const NEW_BUDGET_HINT =
 /** Budget for one task: steps, and the time the computer tools themselves run.
  *  The model's thinking and its non-computer work (file search, reading) are not counted. */
 export class SessionBudget {
-  readonly maxSteps: number
-  readonly timeoutMs: number
+  maxSteps: number
+  timeoutMs: number
   private steps = 0
   private usedMs = 0
 
@@ -55,7 +55,22 @@ export class SessionBudget {
     this.timeoutMs = timeoutMs
   }
 
+  /** Infinity means the user turned the budget off. */
+  get unlimited(): boolean {
+    return !Number.isFinite(this.maxSteps) || !Number.isFinite(this.timeoutMs)
+  }
+
+  /** The user's budget command takes effect at the next budget boundary. */
+  configure(maxSteps: number, timeoutMs: number): void {
+    this.maxSteps = maxSteps
+    this.timeoutMs = timeoutMs
+  }
+
   check(extra = 1): void {
+    if (this.unlimited) {
+      this.steps += extra
+      return
+    }
     if (this.steps + extra > this.maxSteps) {
       throw new Error(`Session step budget exhausted (${this.maxSteps} steps). ${NEW_BUDGET_HINT}`)
     }
@@ -76,7 +91,8 @@ export class SessionBudget {
     return this.steps
   }
 
-  get remaining(): { steps: number; seconds: number } {
+  get remaining(): { steps: number | null; seconds: number | null } {
+    if (this.unlimited) return { steps: null, seconds: null }
     return {
       steps: Math.max(0, this.maxSteps - this.steps),
       seconds: Math.max(0, Math.round((this.timeoutMs - this.usedMs) / 1000)),

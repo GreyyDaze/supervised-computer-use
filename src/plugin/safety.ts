@@ -35,7 +35,9 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
     "- Before send, delete, submit and similar actions the gate may show the user a dialog. Wait for your call to return. If the user declines, do not try another way: ask them what to do.",
     "- Purchases, payments, trades, sign-ins and account creation are always refused: tell the user to do them.",
     "- At a password or card field the user types it themselves: your call returns when they are done. Never type secrets.",
-    press && `- Each task has up to ${options.maxSteps} steps and ${Math.round(options.timeoutMs / 1000)} seconds of computer time. Only the user can start a new budget. Report progress if it runs out.`,
+    press && (Number.isFinite(options.maxSteps)
+      ? `- Each task has up to ${options.maxSteps} steps and ${Math.round(options.timeoutMs / 1000)} seconds of computer time. Only the user can change the budget. Report progress if it runs out.`
+      : "- No step or time budget is set. Only the user can change that."),
     release && !released && `- Use ${release} when done to free the screen. Approved apps stay available for a later task in this session.`,
   ].filter(Boolean).join("\n")
 }

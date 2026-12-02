@@ -203,7 +203,7 @@ export const PROTECTED_SETTINGS_MESSAGE =
   "If that is not possible, stop and tell the user."
 
 /** Methods that change which app runs or is in front. */
-export const APP_METHODS = new Set(["launch_app", "activate_app"])
+export const APP_METHODS = new Set(["launch_app", "open_item_in_app", "activate_app"])
 /** Methods that need an approved session but are not tied to one app. */
 export const SESSION_METHODS = new Set([
   "clipboard_read", "clipboard_write", "record_start", "record_stop", "record_render", "element_text",

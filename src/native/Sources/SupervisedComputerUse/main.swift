@@ -154,6 +154,24 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         }
         return try launchApp(identifier)
 
+    case "open_item_in_app":
+        let checked: [String: Any] = (params["expectedItem"] as? [String: Any]) ?? [:]
+        let stateId = stringParam(checked, "stateId") ?? stringParam(params, "stateId")
+        let ref = stringParam(checked, "ref") ?? stringParam(params, "ref")
+        let name = stringParam(checked, "name") ?? stringParam(params, "name")
+        let target = intParam(checked, "targetPID") ?? intParam(params, "targetPID")
+        guard let stateId, let ref, let name,
+              let pid = target.flatMap({ pid_t(exactly: $0) }) else {
+            throw CUError.badRequest("open_item_in_app requires stateId, ref, name, and targetPID.")
+        }
+        let row = try verifySelectedItem(pid: pid, store: axStore, stateID: stateId, ref: ref)
+        let url = try selectedFileURL(row, name: name)
+        switch stringParam(params, "mode") ?? "default" {
+        case "preview": return try openQuickLook(url)
+        case "edit": return try openFileURL(url, in: stringParam(params, "appName") ?? "TextEdit")
+        default: return try openFileURL(url, in: stringParam(params, "appName"))
+        }
+
     case "activate_app":
         guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
             throw CUError.badRequest("activate_app requires `pid`.")

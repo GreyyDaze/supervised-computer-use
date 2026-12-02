@@ -203,6 +203,53 @@ test("a label found on screen can be clicked safely without a frame; a guessed t
   })
 })
 
+test("a screenshot click is gated by the app under the point, not the last observed app", async () => {
+  const target = { found: true, pid: 101, role: "AXButton", title: "OK", ancestors: ["AXWindow", "AXApplication"] }
+  await withServer(["TextEdit"], { FAKE_POINT: JSON.stringify(target) }, async (client) => {
+    policy.setTask("flow", "click OK", "msg-hit")
+    await client.callTool({ name: "computer_observe", arguments: { pid: 102 } }) // Notes is now last observed
+    const clicked = await client.callTool({ name: "computer_click", arguments: { frameId: "frame-1", x: 10, y: 10 } })
+    assert.notEqual(clicked.isError, true, body(clicked))
+    const sent = nativeCalls()
+    assert.ok(sent.some((entry) => entry.method === "element_at_point"), "the point was hit-tested")
+    assert.ok(sent.some((entry) => entry.method === "click"), "the approved app received the click")
+  })
+  const unapproved = { found: true, pid: 102, role: "AXButton", title: "OK", ancestors: ["AXWindow", "AXApplication"] }
+  await withServer(["TextEdit"], { FAKE_POINT: JSON.stringify(unapproved) }, async (client) => {
+    policy.setTask("flow", "click OK", "msg-hit-denied")
+    const denied = await client.callTool({ name: "computer_click", arguments: { frameId: "frame-1", x: 10, y: 10 } })
+    assert.equal(denied.isError, true)
+    assert.match(body(denied), /not approved|Notes/)
+    assert.ok(!nativeCalls().some((entry) => entry.method === "click"), "the click was not sent")
+  })
+})
+
+test("a named file opens in the right app for editing or preview, with a matching window", async () => {
+  setFinder({})
+  await withServer(["Finder", "TextEdit"], desktopEnv, async (client) => {
+    policy.setTask("flow", "add the items from TODO.txt to Reminders", "msg-open-item")
+    await showDesktop(client)
+    const opened = await client.callTool({ name: "computer_open_item", arguments: { name: "TODO.txt", mode: "edit" } })
+    assert.notEqual(opened.isError, true, body(opened))
+    const receipt = JSON.parse(body(opened))
+    assert.equal(receipt.name, "TODO.txt")
+    assert.equal(receipt.app, "TextEdit")
+    assert.equal(receipt.window.title, "TODO.txt")
+    const calls = nativeCalls()
+    assert.ok(calls.some((entry) => entry.method === "open_item_in_app" && entry.params.appName === "TextEdit"))
+  })
+  await withServer(["Finder"], desktopEnv, async (client) => {
+    policy.setTask("flow", "preview TODO.txt", "msg-preview-item")
+    await showDesktop(client)
+    const opened = await client.callTool({ name: "computer_open_item", arguments: { name: "TODO.txt", mode: "preview", timeoutMs: 1000 } })
+    assert.notEqual(opened.isError, true, body(opened))
+    const receipt = JSON.parse(body(opened))
+    assert.equal(receipt.app, "Quick Look")
+    assert.equal(receipt.window.title, "Quick Look")
+    assert.ok(!nativeCalls().some((entry) => entry.method === "open_item_in_app" && entry.params.appName))
+  })
+})
+
 test("the user's request is found in OpenCode's message shape, and each new message is a new turn", async () => {
   const { extractIntent, latestUserTurn } = await import("../src/plugin/intent.ts")
   const messages = [
@@ -340,7 +387,7 @@ test("all tools are listed by default; COMPUTER_USE_TOOLS=core keeps the main on
   })
   await withServer(["TextEdit"], { COMPUTER_USE_TOOLS: "core" }, async (client) => {
     const names = (await client.listTools()).tools.map((tool) => tool.name)
-    assert.ok(names.length <= 24 && !names.includes("computer_capture_window"), `${names.length} tools`)
+    assert.ok(names.length <= 25 && !names.includes("computer_capture_window"), `${names.length} tools`)
     if (process.platform === "darwin") assert.ok(names.includes("computer_window_action") && names.includes("computer_list_windows"))
   })
 })

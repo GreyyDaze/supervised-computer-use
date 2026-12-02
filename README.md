@@ -63,8 +63,11 @@ Commands:
 | `/supervised-computer-use check` | Check permissions again and request the next missing permission |
 | `/supervised-computer-use status` | Show whether it's on and the current mode |
 | `/supervised-computer-use mode manual\|auto\|skip` | How often the safety gate asks you (see below) |
+| `/supervised-computer-use budget [task\|global] <steps> <time>` | Set limits, e.g. `budget task 80 10m`; `budget none` removes them; `budget` shows them |
 
-`/computer-use` still works as an alias in OpenCode.
+`/computer-use` still works as an alias in OpenCode. If you reject an app or a confirmation, the agent stops that step, releases the screen, and asks what you want instead. It does not route around the denial with shell or file tools.
+
+For a named file, `computer_open_item({ name, mode })` can open its source in a text editor (`edit`), show it in Quick Look (`preview`), or use another app with `appName`. It verifies the item and waits for the destination window before the agent continues.
 
 For window management, `computer_list_windows` shows window IDs and includes minimized windows of approved apps. Use an ID with `computer_window_action` (focus, minimize, restore, maximize, full screen, close), `computer_set_window_bounds` (move or resize), or `computer_place_window` (tile, center, or place on another display). Results show the actual window state. If closing presents a save dialog, the user decides what to do.
 
@@ -127,8 +130,8 @@ Set these in the environment your agent starts the server with.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `COMPUTER_USE_MAX_STEPS` | `40` | Actions allowed before the agent must stop and check with you |
-| `COMPUTER_USE_TIMEOUT_MS` | `300000` | Computer time allowed per task (5 minutes; thinking is not counted). Start a new budget with `/supervised-computer-use reset` or `supervised-computer-use reset` |
+| `COMPUTER_USE_MAX_STEPS` | not set | Optional starting step limit; with neither variable set, tasks have no step or time budget |
+| `COMPUTER_USE_TIMEOUT_MS` | not set | Optional starting time limit in milliseconds. `/supervised-computer-use budget 80 10m`, `budget task 80 10m`, and `budget none` change limits without a restart |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |
