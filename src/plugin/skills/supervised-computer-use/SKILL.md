@@ -8,19 +8,18 @@ compatibility: OpenCode 2.4.2 or newer on macOS, with the Supervised Computer Us
 
 ## Start with app approval
 
-First call `tools.computer_ctl.request_access` in `execute` (or `computer_ctl_request_access` when listed directly). Pass the app names in `apps` and any item names the user supplied in optional `targets`. Keep filename extensions. Wait until this session holds screen control, and request approval for any additional app before using it. Start each new task this way, even when approvals can be reused.
+Read the task before requesting access: where is the source, where should the result go, and which apps will you touch? Request only those apps together with `tools.computer_ctl.request_access` in `execute` (or `computer_ctl_request_access` when listed directly). Pass item names the user supplied in `targets`; keep filename extensions. Wait until this session holds screen control, and request any extra app before using it. Start each task this way, even when approvals can be reused.
 
 Mention setup only if it blocks the task. Let the user change permissions.
 
 After approval, use the tools under `tools.computer_core` in `execute`, or the listed `computer_core_*` tools when offered directly. Launch, observe, and press are pinned. Look up other schemas by exact name only when you need them.
 
-## Look, act, verify
+## Observe, plan, act, verify
 
-For multi-step work, pick a few checkpoints and adapt to what the app shows. Share a one-line plan only if helpful.
-
-1. **Check the current screen.** Is the needed app, window, or item already open? Use the app's normal workflow. For a closed app, use `computer_launch_app({ identifier })` with its name or bundle ID. Use the screen it returns if it shows enough; otherwise use `computer_observe({ appName })`.
-2. **Act on the right control.** Check the focus, selection, and any open dialog. Batch known related steps as described below. Use `computer_press({ name })` or a fresh ref with `computer_click_ref({ ref })`. Narrow duplicate control names by app or role. Never guess coordinates. Reuse the action's `screen` result when it answers the next question.
-3. **Verify the result.** After saving, use the returned screen or `computer_expect({ text })` to check the saved item. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
+1. **Observe, then report one sentence.** Check which apps and windows are open, what is selected or focused, and any dialog. State the finding in one short sentence. For a closed app, use `computer_launch_app({ identifier })` with its name or bundle ID. Use its first screen if it shows enough; otherwise use `computer_observe({ appName })`.
+2. **Plan like a person.** Decide the few steps a person would take, then check each edge case in the task: a missing or ambiguous item, a wrong window, a dialog, or an app that does not open. Say how you would handle each. Keep the plan short and internal; share a one-line plan only if it helps.
+3. **Act on the right control.** Batch known related steps as described below. Use `computer_press({ name })` or a fresh ref with `computer_click_ref({ ref })`. Narrow duplicate control names by app or role. Never guess coordinates. Reuse the action's `screen` result when it answers the next question, and adjust the plan when the screen differs.
+4. **Verify the result.** After saving, use the returned screen or `computer_expect({ text })` to check the saved item. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
 
 ## Batch known steps
 
