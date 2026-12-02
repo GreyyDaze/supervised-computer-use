@@ -33,7 +33,7 @@ final class AXStore {
     }
 }
 
-private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
         return nil
@@ -41,22 +41,35 @@ private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     return value
 }
 
-private func attributeString(_ element: AXUIElement, _ name: String) -> String? {
+func attributeString(_ element: AXUIElement, _ name: String) -> String? {
     guard let value = attribute(element, name) else { return nil }
     if let text = value as? String { return text }
     if let number = value as? NSNumber { return number.stringValue }
     return nil
 }
 
-private func childElements(_ element: AXUIElement) -> [AXUIElement] {
+func childElements(_ element: AXUIElement) -> [AXUIElement] {
     guard let value = attribute(element, kAXChildrenAttribute) else { return [] }
     return value as? [AXUIElement] ?? []
 }
 
-private func windowElements(_ pid: pid_t) -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(pid)
+func windowElements(_ pid: pid_t) -> [AXUIElement] {
+    windowElements(AXUIElementCreateApplication(pid))
+}
+
+func windowElements(_ app: AXUIElement) -> [AXUIElement] {
     guard let value = attribute(app, kAXWindowsAttribute) else { return [] }
     return value as? [AXUIElement] ?? []
+}
+
+func axBounds(_ element: AXUIElement) -> CGRect? {
+    guard let position = attribute(element, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+          let size = attribute(element, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero
+    var dimensions = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { return nil }
+    return CGRect(origin: origin, size: dimensions)
 }
 
 private func walk(
@@ -169,28 +182,17 @@ func elementFrameByRef(store: AXStore, stateID: String?, ref: String) throws -> 
     guard let element = store.element(ref) else {
         throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
     }
-    var positionValue: CFTypeRef?
-    var sizeValue: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
-          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-          positionValue != nil, sizeValue != nil else {
+    guard let bounds = axBounds(element) else {
         throw CUError.notFound("Element \(ref) has no position/size attributes.")
-    }
-    let position = positionValue as! AXValue
-    let size = sizeValue as! AXValue
-    var point = CGPoint.zero
-    var dimensions = CGSize.zero
-    guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &dimensions) else {
-        throw CUError.failed("Could not read element \(ref) frame.")
     }
     return [
         "ref": ref,
-        "x": point.x,
-        "y": point.y,
-        "width": dimensions.width,
-        "height": dimensions.height,
-        "centerX": point.x + dimensions.width / 2,
-        "centerY": point.y + dimensions.height / 2,
+        "x": bounds.origin.x,
+        "y": bounds.origin.y,
+        "width": bounds.width,
+        "height": bounds.height,
+        "centerX": bounds.midX,
+        "centerY": bounds.midY,
     ]
 }
 
@@ -347,7 +349,7 @@ func focusedElementInfo(pid: pid_t? = nil) -> [String: Any] {
     return info
 }
 
-private func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
     guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return (value as! AXUIElement)
 }

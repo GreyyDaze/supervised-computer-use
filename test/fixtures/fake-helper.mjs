@@ -58,6 +58,49 @@ const ocrLines = ["New Note", "Groceries", SECRET_KEY, "dentist at 5"]
 // FAKE_RETURN_ADDS=1: each Return adds a row to TextEdit, like a list app saving an item.
 const addedRows = []
 
+const testWindows = process.env.FAKE_WINDOW_TEST === "1" ? new Map([
+  [11, { pid: 101, owner: "TextEdit", title: `Draft ${SECRET_KEY}`, state: "normal", focused: true }],
+  [12, { pid: 101, owner: "TextEdit", title: "Another draft", state: "minimized", focused: false }],
+  [21, { pid: 102, owner: "Notes", title: "A note", state: "normal", focused: false }],
+  [22, { pid: 102, owner: "Notes", title: "Minimized note", state: "minimized", focused: false }],
+  [31, { pid: 103, owner: "Terminal", title: "Terminal", state: "normal", focused: false }],
+  [41, { pid: 104, owner: "System Settings", title: "Privacy & Security", state: "normal", focused: false }],
+  [51, { pid: 107, owner: "Safari", title: "Safari", state: "normal", focused: false }],
+].map(([id, window]) => [id, { ...window, windowId: id, x: 100, y: 80, width: 600, height: 400, displayId: 7 }])) : undefined
+if (testWindows) apps.push({ pid: 107, name: "Safari", bundleId: "com.apple.Safari" })
+
+function targetWindow({ windowId, approvedPids }) {
+  const window = testWindows?.get(windowId)
+  if (!window) throw Object.assign(new Error("No accessible window. Use computer_list_windows again."), { code: "not_found" })
+  return approvedPids.includes(window.pid)
+    ? { pid: window.pid, windowToken: `token-${windowId}`, focusedInApp: true }
+    : { pid: window.pid }
+}
+
+function manageWindow(method, { windowId, windowToken, action, placement, displayId, ...fields }) {
+  const window = testWindows?.get(windowId)
+  if (!window || windowToken !== `token-${windowId}` || process.env.FAKE_WINDOW_STALE === "1") {
+    throw Object.assign(new Error("The target window changed or closed."), { code: "not_found" })
+  }
+  if (process.env.FAKE_WINDOW_OUTCOME === "not_applied") return { outcome: "not_applied", window, message: "The app did not apply the window operation." }
+  if (method === "set_window_bounds") {
+    for (const field of ["x", "y", "width", "height"]) if (fields[field] !== undefined) window[field] = fields[field]
+  } else if (placement) {
+    if (displayId) window.displayId = displayId
+    window.x = 420
+    return { outcome: "adjusted", window, message: "The app applied different bounds." }
+  } else if (action === "close") {
+    if (process.env.FAKE_WINDOW_CLOSE_DIALOG === "1") return { outcome: "needs_user", window, message: "The app opened a dialog." }
+    testWindows.delete(windowId)
+    return { outcome: "closed", window: null }
+  } else {
+    if (action === "focus") window.focused = true
+    const states = { minimize: "minimized", restore: "normal", maximize: "maximized", enter_full_screen: "full_screen", exit_full_screen: "normal" }
+    if (states[action]) window.state = states[action]
+  }
+  return { outcome: "applied", window }
+}
+
 const todoText = "Water the plants\nReturn library books\n"
 let finderFolder = "Home"
 let finderSelection = []
@@ -226,12 +269,17 @@ const handlers = {
     }
     return { ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }
   },
-  list_windows: () => ({
-    windows: [
+  list_windows: ({ includeState, approvedPids }) => ({
+    windows: testWindows ? [...testWindows.values()].filter((window) =>
+      window.state !== "minimized" || includeState && approvedPids.includes(window.pid)) : [
       { windowId: 1, pid: 101, owner: "TextEdit", title: openDocument ?? "Untitled" },
       { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
     ],
   }),
+  window_target: targetWindow,
+  window_action: (params) => manageWindow("window_action", params),
+  set_window_bounds: (params) => manageWindow("set_window_bounds", params),
+  place_window: (params) => manageWindow("place_window", params),
   launch_app: (params) => {
     if (desktopTodo) {
       frontmost = apps.find((app) => [app.name, app.bundleId].includes(params.identifier)) ?? frontmost

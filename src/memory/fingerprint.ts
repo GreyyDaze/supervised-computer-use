@@ -48,6 +48,10 @@ export function overlap(a: string[], b: string[]): number {
 }
 
 export function actionSignature(method: string, params: Record<string, unknown>): string {
+  if (typeof params.windowId === "number") {
+    const fields = [params.windowId, params.action, params.placement, params.displayId, params.x, params.y, params.width, params.height]
+    return `${method}:${JSON.stringify(fields)}`
+  }
   const target =
     params.label ??
     params.ref ??

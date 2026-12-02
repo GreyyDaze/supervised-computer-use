@@ -191,6 +191,10 @@ export function decideAction(input: GateInput): GateDecision {
 
   if (input.mode === "skip") return result("run", "skip_mode", "none", false)
 
+  if (input.method === "window_action" && input.params.action === "close") {
+    return result("ask", "window_close", "confirm", true)
+  }
+
   // 3. Commit points.
   const confirmWord = !!label && (EXTERNAL_WORDS.test(label) || IN_APP_DESTRUCTIVE_WORDS.test(label))
   const pressing = isPress(input)

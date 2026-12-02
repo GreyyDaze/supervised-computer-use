@@ -11,12 +11,18 @@ struct WindowInfo {
     let y: Double
     let width: Double
     let height: Double
+
+    var bounds: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
+    var json: [String: Any] {
+        ["windowId": id, "pid": pid, "owner": owner, "title": title,
+         "x": x, "y": y, "width": width, "height": height]
+    }
 }
 
 func listWindows() -> [WindowInfo] {
     let raw = CGWindowListCopyWindowInfo(
-        [.optionOnScreenOnly, .excludeDesktopElements],
-        kCGNullWindowID
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
     ) as? [[String: Any]] ?? []
 
     return raw.compactMap { entry in
@@ -40,18 +46,12 @@ func listWindows() -> [WindowInfo] {
 }
 
 func windowListJSON() -> [[String: Any]] {
-    listWindows().map { window in
-        [
-            "windowId": window.id,
-            "pid": window.pid,
-            "owner": window.owner,
-            "title": window.title,
-            "x": window.x,
-            "y": window.y,
-            "width": window.width,
-            "height": window.height,
-        ]
-    }
+    listWindows().map(\.json)
+}
+
+func windowOwner(id: CGWindowID) -> pid_t? {
+    let descriptions = CGWindowListCreateDescriptionFromArray([NSNumber(value: id)] as CFArray) as? [[String: Any]]
+    return descriptions?.first?[kCGWindowOwnerPID as String] as? pid_t
 }
 
 /// Capture one window by cropping the full-resolution display image at the

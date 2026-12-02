@@ -32,6 +32,7 @@ import {
   PROTECTED_SETTINGS_MESSAGE,
   SETTINGS_BUNDLE,
   SIDE_EFFECT_METHODS,
+  WINDOW_INPUT_METHODS,
   appMatches,
   appsToHide,
   auditCore,
@@ -40,6 +41,7 @@ import {
   findingsText,
   hasRedacted,
   isGated,
+  isProtectedSettingsPane,
   isSystemSettings,
   loadPolicy,
   readCoreAudit,
@@ -66,6 +68,7 @@ import {
   shieldMatches,
   shieldOcr,
   shieldResult,
+  shieldWindowTitle,
   skeletonNodes,
   taskScope,
   type Scope,
@@ -81,6 +84,7 @@ export const CORE_TOOLS = new Set([
   "computer_type", "computer_key", "computer_scroll", "computer_find_text", "computer_click_text",
   "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
   "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
+  "computer_list_windows", "computer_list_displays", "computer_window_action", "computer_set_window_bounds", "computer_place_window",
 ])
 const ALL_TOOLS = process.env.COMPUTER_USE_TOOLS !== "core"
 // One choke point: every tool result passes the secret filter on its way to the model.
@@ -230,6 +234,26 @@ async function appForPid(pid: number): Promise<AppInfo> {
   )
   const match = list.apps.find((app) => app.pid === pid)
   return match ? { name: match.name, bundleId: match.bundleId } : { name: `pid-${pid}` }
+}
+
+type RunningApp = AppInfo & { pid: number }
+type WindowTarget = { app: AppInfo; token?: string; focusedInApp?: boolean; title?: string }
+
+function approvedWindowPids(apps: RunningApp[], policy: Policy): number[] {
+  if (policy.taskReleased) return []
+  return apps.filter((app) => policy.grants.some((grant) => appMatches(grant.app, app))).map(({ pid }) => pid)
+}
+
+async function resolveWindowTarget(windowId: unknown, policy: Policy): Promise<WindowTarget> {
+  const { apps } = await bridge.call<{ apps: RunningApp[] }>("list_apps")
+  const { pid, windowToken, focusedInApp, title } = await bridge.call<{
+    pid: number; windowToken?: string; focusedInApp?: boolean; title?: string
+  }>(
+    "window_target", { windowId, approvedPids: approvedWindowPids(apps, policy) },
+  )
+  const app = apps.find((app) => app.pid === pid)
+  if (!app) throw new Error("The window's app is not running or could not be verified. Use computer_list_windows again.")
+  return { app, token: windowToken, focusedInApp, title: shieldWindowTitle(title)?.replace(/\s+/g, " ") }
 }
 
 /**
@@ -508,17 +532,20 @@ async function clickInFrontWhenPossible(
 }
 
 /** The budget counts only the time computer tools run, not the model's thinking. */
-async function guardedCallOnce<T>(method: string, rawParams: Record<string, unknown> = {}, expected?: ExpectedItem): Promise<T> {
+async function guardedCallOnce<T>(
+  method: string, rawParams: Record<string, unknown> = {}, expected?: ExpectedItem, signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted()
   // While the human answers a dialog or types a secret, nothing runs: no input, no screenshots.
   if (humanBusy) {
     throw new Error(`Paused: ${humanBusy}. Wait for your previous call to return; do not take screenshots or act meanwhile.`)
   }
-  if (insideWait.getStore()) return guardedCallInner<T>(method, rawParams, expected)
+  if (insideWait.getStore()) return guardedCallInner<T>(method, rawParams, expected, signal)
   chargeStep()
   const started = Date.now()
   const humanBefore = humanWaitMs
   try {
-    return await guardedCallInner<T>(method, rawParams, expected)
+    return await guardedCallInner<T>(method, rawParams, expected, signal)
   } finally {
     sessionBudget.addTime(Date.now() - started - (humanWaitMs - humanBefore))
   }
@@ -531,7 +558,9 @@ function requireCurrentTask(policy: Policy): void {
   }
 }
 
-async function guardedCallInner<T>(method: string, rawParams: Record<string, unknown>, expected?: ExpectedItem): Promise<T> {
+async function guardedCallInner<T>(
+  method: string, rawParams: Record<string, unknown>, expected?: ExpectedItem, signal?: AbortSignal,
+): Promise<T> {
   if (watchdog.blocks(actionSignature(method, rawParams))) {
     throw new Error(
       "Stuck detected: the same action on the same target failed three times in a row. Try a different element or way, or stop and report progress. computer_reset clears this check.",
@@ -543,11 +572,14 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
     throw new Error("Stale state. Call computer_observe and use a fresh ref.")
   }
   const policy = loadPolicy()
+  const windowInput = WINDOW_INPUT_METHODS.has(method)
+  let windowTarget: WindowTarget | undefined
   let inputApp: AppInfo | undefined
   let typingInList = false
   if (isGated(method)) {
     if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
-    const targets = await targetsFor(method, params)
+    if (windowInput && policy.grants.length) windowTarget = await resolveWindowTarget(params.windowId, policy)
+    const targets = windowInput ? (windowTarget ? [windowTarget.app] : []) : await targetsFor(method, params)
     const decision = decide(method, params, targets, policy)
     if (!decision.ok) {
       auditCore({
@@ -560,6 +592,10 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
       throw new Error(decision.message)
     }
     inputApp = targets.at(-1)
+    if (windowInput && !windowTarget?.token) {
+      throw new Error("The window could not be verified. Select a current window from computer_list_windows.")
+    }
+    signal?.throwIfAborted()
     const key = sessionKey(policy)
     if (key && key === stoppedSessionKey) {
       throw new Error("stopped_by_user: the user pressed Esc. Ask the user to approve a new session.")
@@ -568,10 +604,13 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
     // Safety gate v2: one decision per input action, from the live screen.
     if (INPUT_METHODS.has(method)) {
       if (method !== "press_key") typingInList = await guardListItems(method, params, policy, inputApp) === true
-      const handled = await gateAction(method, params, targets, inputApp, policy)
+      const handled = await gateAction(method, params, targets, inputApp, policy, windowTarget)
       if (handled) return handled as T
       // A key can act on a different item if focus moved during a confirmation dialog.
       if (method === "press_key") await guardListItems(method, params, policy, inputApp, expected)
+      if (windowTarget && isSystemSettings(windowTarget.app) && isProtectedSettingsPane(await settingsPage())) {
+        throw new Error(PROTECTED_SETTINGS_MESSAGE)
+      }
     }
     requireCurrentTask(policy)
   }
@@ -624,9 +663,18 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
   }
 
   try {
-    const nativeParams = expected && method === "press_key"
-      ? { ...params, expectedItem: { stateId: expected.stateId, ref: expected.ref } }
-      : params
+    if (windowTarget && humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user's response.`)
+    signal?.throwIfAborted()
+    let nativeParams = params
+    if (windowTarget) {
+      nativeParams = { ...params, windowToken: windowTarget.token, requireFocusedWindow: isSystemSettings(windowTarget.app) }
+      // Window changes can move, hide, or remove the elements and frames we last observed.
+      lastStateId = undefined
+      lastObservedPid = undefined
+      latestStateByPid.clear()
+    } else if (expected && method === "press_key") {
+      nativeParams = { ...params, expectedItem: { stateId: expected.stateId, ref: expected.ref } }
+    }
     const result = await bridge.call<T>(method, nativeParams)
     if (method === "get_app_state" && params.scratch !== true) {
       const stateId = (result as { stateId?: unknown }).stateId
@@ -649,7 +697,8 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
       typedTexts.add(typed.toLowerCase())
       if (typedTexts.size > 200) typedTexts.delete(typedTexts.values().next().value ?? "")
     }
-    watchdog.record(actionSignature(method, params), true)
+    const ok = !windowTarget || (result as { outcome?: string }).outcome !== "not_applied"
+    watchdog.record(actionSignature(method, params), ok)
     auditCore({
       kind: "tool",
       method,
@@ -657,6 +706,7 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
       app: inputApp?.name,
       sessionID: policy.sessionID,
       approvedVia,
+      ...(windowTarget ? { outcome: (result as { outcome?: string }).outcome } : {}),
     })
     return result
   } catch (error) {
@@ -812,7 +862,9 @@ async function guardListItems(method: string, params: Record<string, unknown>, p
 }
 
 /** Facts for one action. Reads only what this action needs. */
-async function gateFacts(method: string, params: Record<string, unknown>, targets: AppInfo[]): Promise<Omit<GateInput, "mode">> {
+async function gateFacts(
+  method: string, params: Record<string, unknown>, targets: AppInfo[], windowTarget?: WindowTarget,
+): Promise<Omit<GateInput, "mode">> {
   let target: GateTarget | undefined
   let pid: number | undefined = pidParam(params, "targetPID")
   if (method === "click_ref" || method === "ax_action") {
@@ -833,7 +885,7 @@ async function gateFacts(method: string, params: Record<string, unknown>, target
   const facts: Omit<GateInput, "mode"> = { method, params, target }
   if (targets.some(isSystemSettings)) {
     facts.inSettings = true
-    facts.settingsPage = (await settingsPage()) ?? null
+    facts.settingsPage = windowTarget && !windowTarget.focusedInApp ? null : (await settingsPage()) ?? null
   }
   if (method === "press_key" && pid) {
     const { key, modifiers } = keyParts(String(params.key ?? ""))
@@ -851,6 +903,7 @@ function actionText(method: string, params: Record<string, unknown>): string {
     case "press_key": return `press ${String(params.key ?? "")}`
     case "type_text": return "type text"
     case "ax_action": return String(params.action ?? "press")
+    case "window_action": return `${String(params.action).replaceAll("_", " ")} window ${String(params.windowId)}`
     default: return method.replace("_ref", "")
   }
 }
@@ -873,9 +926,10 @@ async function gateAction(
   targets: AppInfo[],
   app: AppInfo | undefined,
   policy: Policy,
+  windowTarget?: WindowTarget,
 ): Promise<Record<string, unknown> | undefined> {
   const mode = loadMode()
-  const facts = await gateFacts(method, params, targets)
+  const facts = await gateFacts(method, params, targets, windowTarget)
   let decision = decideAction({ ...facts, mode })
   // Undo is read only when it matters: a commit whose reversibility is still unknown.
   const pid = (facts as { pid?: number }).pid
@@ -920,7 +974,8 @@ async function gateAction(
 
   humanBusy = "waiting for the user to allow or deny an action"
   try {
-    const label = decision.label ? ` "${decision.label}"` : ""
+    const caption = windowTarget?.title ?? decision.label
+    const label = caption ? ` "${caption}"` : ""
     const answer = await timedAskHuman(
       `The agent wants to ${actionText(method, params)}${label} in ${where}.\n` +
         (decision.reversibility === "irreversible" ? "This may not be undoable.\n" : "") +
@@ -1981,26 +2036,116 @@ server.registerTool(
   },
 )
 
+const windowStateSchema = z.object({
+  windowId: z.number().int().describe("Current window ID."),
+  pid: z.number().int().describe("Owning process ID."),
+  state: z.enum(["normal", "minimized", "maximized", "full_screen", "unknown"]).default("unknown"),
+  focused: z.boolean().optional().describe("Whether this is the focused window of the foreground app, when known."),
+  displayId: z.number().int().nullable().default(null).describe("Display containing most of the window, or null if unknown or off-screen."),
+  x: z.number().optional(), y: z.number().optional(),
+  width: z.number().optional(), height: z.number().optional(),
+})
+const windowListSchema = z.object({ windows: z.array(windowStateSchema.extend({ owner: z.string(), title: z.string() })) })
+const windowIdSchema = z.number().int().positive().max(0xffffffff).describe("ID of the exact window from computer_list_windows.")
+const windowOutcomeSchema = z.object({
+  outcome: z.enum(["applied", "unchanged", "adjusted", "closed", "needs_user", "not_applied", "dry_run"])
+    .describe("adjusted: the app applied different bounds; needs_user: wait for the user; not_applied: the requested change could not be verified."),
+  window: windowStateSchema.nullable().describe("Observed state; null for a closed window or a dry run."),
+  message: z.string().optional(),
+})
+const windowResultSchema = windowOutcomeSchema.extend({
+  windowId: windowIdSchema,
+  budgetLeft: z.object({ steps: z.number().int(), seconds: z.number().int() }),
+})
+
 server.registerTool(
   "computer_list_windows",
   {
-    description: "List on-screen windows with ids, owning pid, title, and global bounds.",
-    inputSchema: {},
+    title: "List desktop windows",
+    description: "List on-screen windows and, on macOS, minimized or full-screen windows of approved apps. Returns IDs, owners, titles, display IDs, window states, and bounds in global top-left points. Use a returned windowId for window actions.",
+    inputSchema: z.strictObject({ pid: z.number().int().positive().optional().describe("Only list windows of this process ID from computer_list_apps.") }),
+    outputSchema: windowListSchema,
+    annotations: { readOnlyHint: true, openWorldHint: false },
   },
-  async () => {
+  async ({ pid }) => {
     try {
-      return text(shieldResult("list_windows", await bridge.call("list_windows"), currentScope()))
+      const policy = loadPolicy()
+      const approvedPids = process.platform === "darwin" && policy.grants.length
+        ? approvedWindowPids((await bridge.call<{ apps: RunningApp[] }>("list_apps")).apps, policy)
+        : []
+      const params = process.platform === "darwin" ? { includeState: true, approvedPids, pid } : {}
+      const data = windowListSchema.parse(await bridge.call("list_windows", params))
+      data.windows = data.windows.filter((window) => pid === undefined || window.pid === pid).map((window) => ({
+        ...window, title: shieldWindowTitle(window.title) ?? "", owner: maskSecrets(window.owner),
+      }))
+      return { ...text(data), structuredContent: data }
     } catch (error) {
       return failure(error)
     }
   },
 )
 
+async function runWindowTool(method: string, params: { windowId: number } & Record<string, unknown>, signal: AbortSignal) {
+  try {
+    const output = await guardedCallOnce<z.input<typeof windowOutcomeSchema> | { dryRun: true }>(method, params, undefined, signal)
+    const result = windowResultSchema.parse({
+      ...("dryRun" in output ? { outcome: "dry_run", window: null, message: "Dry run: no window changes were made." } : output),
+      windowId: params.windowId,
+      budgetLeft: sessionBudget.remaining,
+    })
+    if (result.message) result.message = maskSecrets(result.message)
+    return { ...text(result), structuredContent: result, ...(result.outcome === "not_applied" ? { isError: true } : {}) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+if (process.platform === "darwin") {
+  server.registerTool("computer_window_action", {
+    title: "Manage one window",
+    description: "Focus, minimize, restore, maximize, enter or exit full screen, or close one approved macOS window by ID. Maximize fills the usable display. Restore unminimizes or restores the saved pre-maximize bounds when available. Close may ask for confirmation; needs_user means wait for the user to resolve the dialog. Returns the observed window state.",
+    inputSchema: z.strictObject({
+      windowId: windowIdSchema,
+      action: z.enum(["focus", "minimize", "restore", "maximize", "enter_full_screen", "exit_full_screen", "close"]),
+    }),
+    outputSchema: windowResultSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, (params, { signal }) => runWindowTool("window_action", params, signal))
+
+  server.registerTool("computer_set_window_bounds", {
+    title: "Move or resize a window",
+    description: "Move or resize one approved macOS window by ID. Supply at least one of x, y, width, or height. Coordinates are global top-left points and may be negative. The tool tries to preserve omitted values and reports the actual bounds if the app limits the change.",
+    inputSchema: z.strictObject({
+      windowId: windowIdSchema,
+      x: z.number().min(-1_000_000).max(1_000_000).optional().describe("Left edge in global points."),
+      y: z.number().min(-1_000_000).max(1_000_000).optional().describe("Top edge in global points."),
+      width: z.number().min(1).max(1_000_000).optional().describe("Outer width in points."),
+      height: z.number().min(1).max(1_000_000).optional().describe("Outer height in points."),
+    }).refine(({ x, y, width, height }) => [x, y, width, height].some((value) => value !== undefined), {
+      message: "Specify at least one of x, y, width, or height.",
+    }),
+    outputSchema: windowResultSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (params, { signal }) => runWindowTool("set_window_bounds", params, signal))
+
+  server.registerTool("computer_place_window", {
+    title: "Tile or place a window",
+    description: "Put one approved macOS window in a half or corner of the usable display, or center it at its current size. Supply a displayId from computer_list_displays to place it on another monitor. Defaults to the window's display, or the main display if it is off-screen.",
+    inputSchema: z.strictObject({
+      windowId: windowIdSchema,
+      placement: z.enum(["center", "left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]),
+      displayId: z.number().int().positive().max(0xffffffff).optional().describe("Target display ID from computer_list_displays."),
+    }),
+    outputSchema: windowResultSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (params, { signal }) => runWindowTool("place_window", params, signal))
+}
+
 server.registerTool(
   "computer_capture_window",
   {
     description:
-      "Capture a single window by windowId from computer_list_windows. Returns a frame bound to that window's origin.",
+      "Capture a single on-screen window by windowId from computer_list_windows. Returns a frame bound to that window's origin.",
     inputSchema: {
       windowId: z.number().int(),
       maxDimension: z.number().int().optional(),
@@ -2498,7 +2643,7 @@ server.registerTool(
   "computer_replay",
   {
     description:
-      "Replay recorded actions from core-audit.jsonl. Dry-run by default; set confirm:true to execute. Typed text is redacted in the log and is never replayed. Every step passes the same approval gate as a live call.",
+      "Replay recorded actions from core-audit.jsonl. Dry-run by default; set confirm:true to execute. Replay stops at typed text or window management commands that need a fresh window ID. Every executed step passes the live approval gate.",
     inputSchema: {
       limit: z.number().int().default(50),
       delayMs: z.number().int().default(100),
@@ -2521,12 +2666,11 @@ server.registerTool(
       }
       const results: Array<Record<string, unknown>> = []
       for (const step of steps) {
-        if (hasRedacted(step.params)) {
-          results.push({
-            ...step,
-            ok: false,
-            error: "Typed text is not stored in the audit log, so this step cannot be replayed.",
-          })
+        const blocked = WINDOW_INPUT_METHODS.has(step.method)
+          ? "Window IDs are temporary. Use computer_list_windows and call the window tool with a current ID."
+          : hasRedacted(step.params) ? "Typed text is not stored in the audit log, so this step cannot be replayed." : undefined
+        if (blocked) {
+          results.push({ ...step, ok: false, error: blocked })
           break
         }
         try {

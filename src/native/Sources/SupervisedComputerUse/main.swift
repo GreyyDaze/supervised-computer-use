@@ -9,9 +9,11 @@ relaunchAsOwnResponsibleProcess()
 let axStore = AXStore()
 let frameStore = FrameStore()
 let permissionChanges = PermissionChanges()
+let windowManagement = WindowManagement()
 
-/// Methods that post input. All are refused after the user presses Esc.
-let inputMethods: Set<String> = ["click", "click_ref", "drag", "type_text", "press_key", "scroll", "ax_action"]
+/// Methods that send input or mutate a window. All are refused after the user presses Esc.
+let inputMethods: Set<String> = ["click", "click_ref", "drag", "type_text", "press_key", "scroll", "ax_action",
+                                 "window_action", "set_window_bounds", "place_window"]
 
 func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
     if inputMethods.contains(method) {
@@ -24,6 +26,9 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
                 + "\"\((permissionHolder() as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: ""))\". "
                 + "Never open or change these settings yourself.")
         }
+    }
+    if inputMethods.contains(method) || method == "launch_app" || method == "activate_app" {
+        try windowManagement.ensureNoCloseDialog()
     }
     switch method {
     case "permissions":
@@ -115,7 +120,26 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         return ["displays": listDisplays()]
 
     case "list_windows":
+        if boolParam(params, "includeState") {
+            let approved = (params["approvedPids"] as? [Int] ?? []).compactMap { pid_t(exactly: $0) }
+            let pid = intParam(params, "pid").flatMap { pid_t(exactly: $0) }
+            return ["windows": windowManagement.list(approvedPids: Set(approved), pid: pid)]
+        }
         return ["windows": windowListJSON()]
+
+    case "window_target":
+        guard let id = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }), id != kCGNullWindowID else {
+            throw CUError.badRequest("window_target requires a valid windowId from computer_list_windows.")
+        }
+        let approved = (params["approvedPids"] as? [Int] ?? []).compactMap { pid_t(exactly: $0) }
+        return try windowManagement.bind(id: id, approvedPids: Set(approved))
+
+    case "window_action", "set_window_bounds", "place_window":
+        defer {
+            axStore.reset()
+            _ = frameStore.prune(keepRecent: 0)
+        }
+        return try windowManagement.run(method, params: params)
 
     case "capture_window":
         guard let windowID = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }) else {

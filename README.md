@@ -64,6 +64,8 @@ Commands:
 | `/computer-use status` | Show whether it's on and the current mode |
 | `/computer-use mode manual\|auto\|skip` | How often the safety gate asks you (see below) |
 
+For window management, `computer_list_windows` shows window IDs and includes minimized windows of approved apps. Use an ID with `computer_window_action` (focus, minimize, restore, maximize, full screen, close), `computer_set_window_bounds` (move or resize), or `computer_place_window` (tile, center, or place on another display). Results show the actual window state. If closing presents a save dialog, the user decides what to do.
+
 ### free-pi
 
 After `supervised-computer-use install freepi`, start free-pi, answer **y** to *Trust this folder?*, and check `/mcp` shows `computer_core` and `computer_policy`. Then use `/computer-use <task>`. You approve apps in the terminal when the agent asks.
@@ -128,7 +130,7 @@ Set these in the environment your agent starts the server with.
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |
-| `COMPUTER_USE_TOOLS` | all | `core` lists only about 19 main tools. Measured on the eval tasks, this did not reduce the agent's tool searches, so all tools are listed by default |
+| `COMPUTER_USE_TOOLS` | all | `core` lists the main tools, including window management on macOS |
 
 ## What gets logged, and where
 

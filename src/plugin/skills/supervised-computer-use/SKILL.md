@@ -53,6 +53,10 @@ The accessibility view exposes controls and structure. Private text usually appe
 - Verify that the matching item opened in the expected, approved app. Then call `computer_read_text({ ref })` on its content element if the user authorized that read. Pass the returned `nextOffset` as `offset` only when more text is needed. Keep unrelated rows, documents, and messages closed.
 - If more than one item matches, narrow by the user's location or exact name. If ambiguity remains, ask for the specific filename or title. For an unverified or changed selection, report the error and check the new state before retrying. If the named item is absent from the requested location, say so.
 
+## Manage windows
+
+Use `computer_list_windows` to select a window ID. Use `computer_window_action` for focus, minimize, restore, maximize, full screen, or close; `computer_set_window_bounds` for exact position or size; and `computer_place_window` to tile, center, or place it on a display from `computer_list_displays`. Check the returned state and observe the app again before using element refs. If closing returns `needs_user`, ask the user to resolve the dialog.
+
 ## App restrictions and decisions that stay with the user
 
 | App category | What approval allows |

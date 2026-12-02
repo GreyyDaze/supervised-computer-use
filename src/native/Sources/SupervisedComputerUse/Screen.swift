@@ -75,50 +75,24 @@ func listDisplays() -> [[String: Any]] {
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
     CGGetOnlineDisplayList(count, &ids, &count)
 
-    let mainHeight = NSScreen.screens.first?.frame.height ?? 0
-    return ids.compactMap { id in
-        let screen = screen(for: id)
-        let width = CGFloat(CGDisplayPixelsWide(id))
-        let height = CGFloat(CGDisplayPixelsHigh(id))
-        let pointWidth = screen?.frame.width ?? width
-        let pointHeight = screen?.frame.height ?? height
-        let originX = screen?.frame.origin.x ?? 0
-        let originY = mainHeight - (screen?.frame.origin.y ?? 0) - pointHeight
+    return ids.map { id in
+        let bounds = CGDisplayBounds(id)
         return [
             "displayId": id,
-            "pixelWidth": Int(width),
-            "pixelHeight": Int(height),
-            "pointWidth": pointWidth,
-            "pointHeight": pointHeight,
-            "originX": originX,
-            "originY": originY,
+            "pixelWidth": CGDisplayPixelsWide(id),
+            "pixelHeight": CGDisplayPixelsHigh(id),
+            "pointWidth": bounds.width,
+            "pointHeight": bounds.height,
+            "originX": bounds.minX,
+            "originY": bounds.minY,
             "isMain": id == CGMainDisplayID(),
         ]
     }
 }
 
-/// Match a CG display to an NSScreen by point size × backing scale. Avoids
-/// private device-dictionary keys and works across Retina displays.
-private func screen(for id: CGDirectDisplayID) -> NSScreen? {
-    let width = CGFloat(CGDisplayPixelsWide(id))
-    let height = CGFloat(CGDisplayPixelsHigh(id))
-    return NSScreen.screens.first { candidate in
-        let scale = candidate.backingScaleFactor
-        return abs(candidate.frame.width * scale - width) < 2 &&
-               abs(candidate.frame.height * scale - height) < 2
-    }
-}
-
 private func displayInfo(_ id: CGDirectDisplayID) -> (pointWidth: Double, pointHeight: Double, originX: Double, originY: Double) {
-    let mainHeight = NSScreen.screens.first?.frame.height ?? 0
-    let screen = screen(for: id)
-    let width = Double(CGDisplayPixelsWide(id))
-    let height = Double(CGDisplayPixelsHigh(id))
-    let pointWidth = Double(screen?.frame.width ?? CGFloat(width))
-    let pointHeight = Double(screen?.frame.height ?? CGFloat(height))
-    let originX = Double(screen?.frame.origin.x ?? 0)
-    let originY = Double(mainHeight - (screen?.frame.origin.y ?? 0) - CGFloat(pointHeight))
-    return (pointWidth, pointHeight, originX, originY)
+    let bounds = CGDisplayBounds(id)
+    return (Double(bounds.width), Double(bounds.height), Double(bounds.minX), Double(bounds.minY))
 }
 
 /// Display capture with the host app's windows (the agent's own terminal) and any

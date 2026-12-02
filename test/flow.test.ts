@@ -340,7 +340,8 @@ test("all tools are listed by default; COMPUTER_USE_TOOLS=core keeps the main on
   })
   await withServer(["TextEdit"], { COMPUTER_USE_TOOLS: "core" }, async (client) => {
     const names = (await client.listTools()).tools.map((tool) => tool.name)
-    assert.ok(names.length <= 20 && !names.includes("computer_capture_window"), `${names.length} tools`)
+    assert.ok(names.length <= 24 && !names.includes("computer_capture_window"), `${names.length} tools`)
+    if (process.platform === "darwin") assert.ok(names.includes("computer_window_action") && names.includes("computer_list_windows"))
   })
 })
 

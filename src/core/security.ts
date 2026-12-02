@@ -178,8 +178,9 @@ export function appMatches(grantApp: string, app: AppInfo): boolean {
 }
 
 /** Methods that send input to an app. */
+export const WINDOW_INPUT_METHODS = new Set(["window_action", "set_window_bounds", "place_window"])
 export const INPUT_METHODS = new Set([
-  "ax_action", "click", "click_ref", "drag", "type_text", "press_key", "scroll",
+  "ax_action", "click", "click_ref", "drag", "type_text", "press_key", "scroll", ...WINDOW_INPUT_METHODS,
 ])
 /** System Settings. Which of its pages are off limits is decided by the gate's fixed permission
  *  words (src/core/gate.ts), not a list of page names. */
@@ -241,6 +242,8 @@ function allowedAtClickLevel(method: string, params: Record<string, unknown>): b
         PRESS_ACTIONS.has(norm(params.action)) &&
         (params.value === undefined || params.value === null)
       )
+    case "window_action":
+      return params.action === "minimize" || params.action === "close"
     default:
       return false
   }
