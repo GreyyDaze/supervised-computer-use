@@ -258,3 +258,13 @@ test("server: an open task types only into the named item, or its name to search
     assert.notEqual(right.isError, true, body(right))
   }, ["Groceries"])
 })
+
+test("targets: only names the request contains are accepted (extensions ignored)", async () => {
+  const { namedInRequest } = await import("../src/plugin/tools.ts")
+  const request = "There's a TODO text file on the desktop listing some items."
+  assert.equal(namedInRequest("TODO", request), true)
+  assert.equal(namedInRequest("TODO.txt", request), true)
+  assert.equal(namedInRequest(".env", request), false)
+  assert.equal(namedInRequest("Passwords.txt", request), false)
+  for (const generic of ["e", "file", "text file", "desktop", "to", "items"]) assert.equal(namedInRequest(generic, request), false, generic)
+})

@@ -21,7 +21,7 @@ There is no unattended mode, and no setting that skips your app approval.
    - **Click only**: terminals and code editors. Left click and scroll, no typing.
    - **Full**: everything else.
 3. **Password managers are always refused**, even if you approve them.
-4. **Approvals last for one session only.** They end when the agent releases, when you press Esc, or when the session ends. A terminal approval (`npx supervised-computer-use approve`) lasts 30 minutes unless you set `--minutes`.
+4. **Approvals last for one session only.** The agent releases the screen after each task, but that does **not** cancel your approval: the next task in the same session re-enables the apps without a new prompt. Approval ends when you press Esc, run `/computer-use off`, or the session ends. A terminal approval (`npx supervised-computer-use approve`) lasts 30 minutes unless you set `--minutes`.
 5. **One session at a time.** A second agent is refused and told which session holds the screen.
 
 ## The safety gate

@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import path from "node:path"
-import { resolveRuntime } from "../src/plugin/config.ts"
+import { resolveOptions, resolveRuntime } from "../src/plugin/config.ts"
+import { isDesktopRequest } from "../src/plugin/intent.ts"
+import { safetyInstructions } from "../src/plugin/safety.ts"
 
 const nodeDir = path.dirname(process.execPath)
 
@@ -21,4 +23,22 @@ test("runtime: never uses the host binary (opencode) - finds node on PATH", () =
 
 test("runtime: falls back to plain node when PATH has none", () => {
   assert.equal(resolveRuntime({ PATH: "/nonexistent" }, "/opt/homebrew/bin/opencode"), "node")
+})
+
+test("recognizes a desktop task after enabling computer use without redirecting coding or how-to questions", () => {
+  assert.ok(isDesktopRequest("There's a TODO text file on the desktop listing some items. Help me add them to the system's Reminders."))
+  assert.ok(isDesktopRequest("Create a table in Notes."))
+  assert.ok(isDesktopRequest("Use computer use to look at my screen."))
+  assert.ok(!isDesktopRequest("Review the latest changes in Notes.md."))
+  assert.ok(!isDesktopRequest("How do I add a recurring task in Reminders?"))
+  assert.ok(!isDesktopRequest("Review this repository."))
+})
+
+test("a desktop turn tells the model what the user asked for and how to request app approval without a search", () => {
+  const tools = new Map([["computer_ctl_request_access", "tools.computer_ctl.request_access"]])
+  const options = resolveOptions({ enabled: true })
+  const instructions = safetyInstructions(options, tools, false, true)
+  assert.match(instructions, /The user is asking you to use Supervised Computer Use for this task/)
+  assert.match(instructions, /Start by requesting app approval: call `execute` and invoke `tools\.computer_ctl\.request_access`\. Skip tool discovery/)
+  assert.doesNotMatch(safetyInstructions(options, tools, false), /The user is asking you to use Supervised Computer Use for this task/)
 })

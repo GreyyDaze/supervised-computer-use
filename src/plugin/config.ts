@@ -20,6 +20,7 @@ export interface Options {
 /** MCP server name. Normalized tool prefix is `computer_core_*`. */
 export const SERVER_NAME = "computer_core"
 export const TOOL_PREFIX = `${SERVER_NAME}_*`
+export const APP_ACCESS_ACTION = "computer_use"
 /** Separate namespace so plugin tools never collide with core tools. */
 export const NAMESPACE = "computer_ctl"
 

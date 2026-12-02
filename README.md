@@ -40,7 +40,7 @@ The agent needs two macOS permissions, both for one program called **Supervised 
 - **Accessibility**: to click and type
 - **Screen Recording**: to see the screen
 
-In OpenCode, `/computer-use on` opens each required **System Settings** page in order. Turn on the switch for **Supervised Computer Use**. Setup waits for macOS to confirm each grant. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
+In OpenCode, `/computer-use on` opens each required **System Settings** page in order. Turn on the switch for **Supervised Computer Use**. Setup waits for macOS to confirm each grant. If you submitted a computer-use task, it continues after setup. In free-pi and Freebuff, turn both on in **System Settings → Privacy & Security**.
 
 If setup finds an old permission entry from before the launcher update, it asks you to remove that entry with the minus (−) button. Setup then asks macOS to add the current launcher. Turn on the new switch when it appears. Later helper rebuilds reuse that grant.
 
@@ -48,18 +48,19 @@ If setup finds an old permission entry from before the launcher update, it asks 
 
 ### OpenCode
 
-1. Type `/computer-use on`.
-2. Ask for a task, e.g. *"In TextEdit, make a new document that says hello"*.
-3. The agent asks to use the app it needs. Approve it in OpenCode.
-4. When it's done, the agent releases the app. Press **Esc** any time to stop it.
+1. Submit a task, e.g. `/computer-use In TextEdit, make a new document that says hello`. Once macOS permissions are set up, this works in a new session without `/computer-use on`.
+2. OpenCode lists the apps that still need approval above **Allow once** and **Reject** in the terminal. One request can list several apps.
+3. When a task is done, the agent releases the screen. App approval lasts for the session, so a later task in that session can reuse it. Press **Esc** any time to stop it fully.
 
 Commands:
 
 | Command | What it does |
 |---|---|
+| `/computer-use <task>` | Submit a supervised desktop task and request app approval as needed |
 | `/computer-use on` | Turn computer use on and check permissions |
 | `/computer-use off` | Turn it off |
-| `/computer-use check` | Check permissions again |
+| `/computer-use release` | Stop the current computer task and free the screen, keeping this session's app approvals |
+| `/computer-use check` | Check permissions again and request the next missing permission |
 | `/computer-use status` | Show whether it's on and the current mode |
 | `/computer-use mode manual\|auto\|skip` | How often the safety gate asks you (see below) |
 

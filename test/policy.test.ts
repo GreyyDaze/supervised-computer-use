@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { Rule } from "../src/plugin/tools.ts"
 
 process.env.OPENCODE_COMPUTER_USE_DATA_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "computer-use-policy-test-"),
@@ -64,6 +65,52 @@ test("a per-task release keeps session approval but frees the screen lock", () =
 
   policy.revokeSession("s5")
   assert.deepEqual(policy.policyStatus("s5").grants, [])
+})
+
+test("a pending app approval cannot retake the screen after release", async () => {
+  const { createTools, releaseComputerUse } = await import("../src/plugin/tools.ts")
+  const sessionID = "release-during-approval"
+  let showPrompt!: (resources: string[]) => void
+  const prompted = new Promise<string[]>((resolve) => { showPrompt = resolve })
+  let approve!: () => void
+  const approval = new Promise<void>((resolve) => { approve = resolve })
+  let permissions: Rule[] = []
+  const ctx = {
+    permission: {
+      assert: async ({ resources }: { resources: string[] }) => {
+        showPrompt(resources)
+        await approval
+      },
+    },
+    session: {
+      get: async () => ({ permissions }),
+      update: async (input: { permissions: Rule[] }) => { permissions = input.permissions },
+    },
+  }
+  const request = createTools(ctx, () => true).find((tool) => tool.name === "request_access")!
+  const context = { sessionID, messageID: "first", id: "grant" }
+  policy.setTask(sessionID, "Read TODO.txt and add its entries to Reminders", "first")
+  policy.grantAccess({ sessionID, apps: ["Finder", "TextEdit"] })
+  try {
+    const pending = request.execute({ apps: ["Finder", "TextEdit", "Reminders"] }, context)
+    assert.deepEqual(await prompted, ["Reminders"])
+    await releaseComputerUse(ctx, sessionID)
+    approve()
+    assert.match((await pending).content, /Screen control was released/)
+    assert.match((await request.execute({ apps: ["Finder"] }, context)).content, /Screen control was released/)
+    assert.equal(policy.policyStatus().lock, null)
+    assert.deepEqual(policy.checkAccess({ sessionID, apps: [] }).alreadyGranted, ["Finder", "TextEdit"])
+    assert.equal(permissions.at(-1)?.effect, "deny")
+
+    policy.setTask(sessionID, "Read TODO.txt", "later")
+    const reused = await request.execute({ apps: ["Finder", "TextEdit"] }, { ...context, messageID: "later" })
+    assert.match(reused.content, /Allowed items for this task: todo\.txt\./)
+    assert.match(reused.content, /Screen control: held by this session/)
+    assert.equal(permissions.at(-1)?.effect, "allow")
+  } finally {
+    approve()
+    policy.revokeSession(sessionID)
+  }
 })
 
 test("a refused lock writes no grants", () => {

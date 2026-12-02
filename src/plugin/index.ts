@@ -1,19 +1,22 @@
-import { Plugin } from "@opencode/plugin"
+import { readFileSync } from "node:fs"
+import { Plugin, Skill } from "@opencode/plugin"
 import { trace } from "./trace.ts"
 trace("module:loaded")
 import {
+  APP_ACCESS_ACTION,
   mcpServerConfig,
   resolveOptions,
   SERVER_NAME,
   NAMESPACE,
-  TOOL_PREFIX,
   type Options,
 } from "./config.ts"
-import { createTools, type CtxLike } from "./tools.ts"
-import { safetyInstructions } from "./safety.ts"
-import { updateTaskFromMessages } from "./intent.ts"
+import { accessStatus, accessSummary, createTools, releaseComputerUse, setComputerToolPermission, type CtxLike } from "./tools.ts"
+import { DESKTOP_REQUEST_INSTRUCTION, safetyInstructions } from "./safety.ts"
+import { COMPUTER_USE_REQUEST, isDesktopRequest, updateTaskFromMessages } from "./intent.ts"
+import { sourcePath } from "../paths.ts"
 import { loadMode, saveMode, MODES, type Mode } from "../core/gate.ts"
-import { clearStaleSession, policyStatus, startNewBudget } from "../policy/index.ts"
+import { checkAccess, clearStaleSession, markTaskReleased, policyStatus, revokeSession, startNewBudget, taskStateFor } from "../policy/index.ts"
+import { active as activeLock } from "../policy/lock.ts"
 import { describe, describePermissionError, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
 import {
   getObservation,
@@ -46,6 +49,7 @@ export default Plugin.define({
 })
 
 type SetupContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
+const desktopSkillID = Skill.ID.make("supervised-computer-use")
 
 async function setupPlugin(ctx: SetupContext) {
     const options = resolveOptions((ctx as unknown as { options?: unknown }).options)
@@ -53,7 +57,7 @@ async function setupPlugin(ctx: SetupContext) {
     clearStaleSession()
     trace("setup:options", { enabled: options.enabled, profile: options.profile })
 
-    // 1. Register our from-scratch MCP server. Disabled until /computer-use on.
+    // 1. Register our MCP server. By default it connects when the user enables it or submits a desktop task.
     // The transform itself applies the registration. Calling ctx.mcp.reload() here,
     // inside setup, waits on plugin loading that is waiting on this setup (a hang).
     const mcpRegistration = await ctx.mcp.transform((editor) => {
@@ -74,9 +78,11 @@ async function setupPlugin(ctx: SetupContext) {
     // Permission check + guided setup. Runs the real helper, so it sees exactly the
     // permissions the computer_core server will have (terminal, or OpenCode's service).
     let permissionGuide: { sessionID: string; controller: AbortController; ready: Promise<boolean> } | undefined
+    let pendingTask: { sessionID: string } | undefined
     const stopPermissionGuide = () => {
       permissionGuide?.controller.abort()
       permissionGuide = undefined
+      pendingTask = undefined
     }
     const checkPermissions = async (sessionID: string, status: (text: string) => Promise<void>, announceReady = false): Promise<boolean> => {
       if (process.platform !== "darwin") {
@@ -119,8 +125,8 @@ async function setupPlugin(ctx: SetupContext) {
     const commandRegistration = await ctx.command.transform((editor) => {
       editor.add({
         name: "computer-use",
-        description: "Enable, disable, or inspect supervised computer use on macOS",
-        execute: async ({ sessionID, prompt }) => {
+        description: "Submit a supervised desktop task, or use on, off, release, or status",
+        execute: async ({ sessionID, prompt, delivery }) => {
           const action = prompt.text.trim().toLowerCase() || "status"
           let text: string
 
@@ -141,40 +147,54 @@ async function setupPlugin(ctx: SetupContext) {
             case "on": {
               state.enabled = true
               await ctx.mcp.reload()
-              // List the tools from the first turn. Execution stays gated by the core
-              // gate until an app is approved, so this only removes discovery searches.
-              await ctx.session.update({
-                sessionID,
-                permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "allow" }],
-              })
               if (!state.enabled) return
               void checkPermissions(sessionID, (status) => post(sessionID, [
                 "/computer-use on",
                 "Computer use is on. Screen control requires macOS permissions and app approval.",
+                accessSummary(accessStatus(sessionID)),
                 status,
               ].filter(Boolean).join("\n")), true).catch((error) => trace("permissions:notice error", error))
               return
             }
-            case "off":
+            case "off": {
               state.enabled = false
               const wasGuiding = !!permissionGuide
               stopPermissionGuide()
+              // Turning the whole feature off ends the session approval, unlike a per-task release.
+              markTaskReleased(sessionID)
+              revokeSession(sessionID)
               await ctx.mcp.reload()
-              await ctx.session.update({
-                sessionID,
-                permissions: [{ action: TOOL_PREFIX, resource: "*", effect: "deny" }],
-              })
+              await setComputerToolPermission(ctx, sessionID, false)
               text = wasGuiding
                 ? "Computer-use MCP server disconnected. Permission setup stopped."
                 : "Computer-use MCP server disconnected."
               break
+            }
+            case "release": {
+              const waitingForPermissions = pendingTask?.sessionID === sessionID
+              if (waitingForPermissions) pendingTask = undefined
+              const awaitingApp = activeLock()?.sessionID !== sessionID &&
+                (await ctx.permission.list({ sessionID })).some((request) => request.action === APP_ACCESS_ACTION)
+              if (!awaitingApp && activeLock()?.sessionID !== sessionID) {
+                if (taskStateFor(sessionID)) markTaskReleased(sessionID)
+                text = waitingForPermissions ? "Pending computer-use task canceled." : "This session is not using the screen."
+                break
+              }
+              // Mark the turn and drop its lock before waiting for the interruption.
+              await Promise.all([
+                releaseComputerUse(ctx, sessionID),
+                ctx.session.interrupt({ sessionID, resume: false }),
+              ])
+              text = "Screen released. Your app approvals are kept for this session."
+              break
+            }
             case "reset":
               // The user's own command: a new step and time budget for this session's task.
               startNewBudget(sessionID || undefined)
               text = "New computer-use budget started for this session. Tell the agent to continue."
               break
             case "status":
-              text = `Computer-use server is ${state.enabled ? "connected" : "disconnected"}. Profile: ${options.profile}. Safety gate mode: ${loadMode()}. No unattended mode.`
+              text = `Computer use is ${state.enabled ? "on" : "off"}. Profile: ${options.profile}. Safety gate mode: ${loadMode()}.\n${accessSummary(accessStatus(sessionID))}`
               break
             case "check":
             case "doctor":
@@ -182,8 +202,35 @@ async function setupPlugin(ctx: SetupContext) {
                 `/computer-use ${action}\n${status || "Permission check is only needed on macOS."}`), true)
                 .catch((error) => trace("permissions:notice error", error))
               return
-            default:
-              text = "Usage: /computer-use on | off | status | reset | check | mode [manual|auto|skip]"
+            default: {
+              const task = { sessionID }
+              pendingTask = task
+              const start = async () => {
+                const ready = await checkPermissions(sessionID, (status) =>
+                  post(sessionID, `${status}\nYour task will continue after permission setup.`))
+                if (!ready || pendingTask !== task) return
+                if (!state.enabled) {
+                  state.enabled = true
+                  await ctx.mcp.reload()
+                }
+                const { data: servers } = await ctx.mcp.list()
+                if (!state.enabled || pendingTask !== task) return
+                if (servers.find(({ name }) => name === SERVER_NAME)?.status.status !== "connected") {
+                  await post(sessionID, "The computer-use tools did not connect, so the task did not start.")
+                  return
+                }
+                await ctx.session.prompt({ ...prompt, sessionID, delivery, metadata: { [COMPUTER_USE_REQUEST]: true } })
+              }
+              void start().catch(async (error) => {
+                trace("task:start error", error)
+                if (pendingTask === task) {
+                  await post(sessionID, "The computer-use task could not start.").catch((postError) => trace("task:notice error", postError))
+                }
+              }).finally(() => {
+                if (pendingTask === task) pendingTask = undefined
+              })
+              return
+            }
           }
 
           // OpenCode does not show the typed slash command, so the reply names it.
@@ -194,29 +241,78 @@ async function setupPlugin(ctx: SetupContext) {
 
     trace("setup:command registered")
     // 3. Plugin tools: request_access / status / release.
+    const permissionRegistration = await ctx.permission.hook("evaluate", (event) => {
+      // OpenCode defaults to allow. App grants still require a human decision when
+      // this plugin is loaded without an ask rule, or an old approval was saved.
+      if (event.action === APP_ACCESS_ACTION && event.effect === "allow") event.effect = "ask"
+    })
     const toolRegistration = await ctx.tool.transform((editor) => {
       editor.namespace({
         name: NAMESPACE,
         description: "Supervised computer-use session control",
       })
-      for (const tool of createTools(ctx as unknown as CtxLike, options)) {
+      for (const tool of createTools(ctx as unknown as CtxLike, () => state.enabled)) {
         editor.add(tool as never)
       }
     })
 
     trace("setup:tools registered")
+    const skillPath = sourcePath("plugin", "skills", desktopSkillID, "SKILL.md")
+    const desktopSkill = {
+      id: desktopSkillID,
+      name: Skill.Name.make(desktopSkillID),
+      description: "Use Supervised Computer Use for native macOS tasks in OpenCode. Request app approval, work within the user's scope, and verify the result.",
+      autoinvoke: false,
+      path: Skill.Info.fields.path.make(skillPath),
+      content: readFileSync(skillPath, "utf8"),
+    }
+    const skillRegistration = await ctx.skill.transform((editor) => editor.add(desktopSkill))
+    const promptRegistration = await ctx.session.hook("prompt", (event) => {
+      const explicit = event.metadata?.[COMPUTER_USE_REQUEST] === true
+      if (!explicit && !(state.enabled && isDesktopRequest(event.prompt.text))) return
+
+      event.metadata = { ...event.metadata, [COMPUTER_USE_REQUEST]: true }
+      const skills = event.prompt.skills ?? []
+      if (!skills.some(({ id }) => id === desktopSkillID)) {
+        event.prompt.skills = [...skills, { id: desktopSkillID }]
+      }
+    })
     // 4. Safety instructions + retrieved verified memory on every agent-loop call.
     const memoryCache = new Map<string, { key: string; text: string }>()
-    const hookRegistration = await ctx.session.hook("context", (event) => {
-      event.system.push({ type: "text", text: safetyInstructions(options) })
+    const hookRegistration = await ctx.session.hook("context", async (event) => {
+      const { sessionID } = event
+      const intent = updateTaskFromMessages(sessionID, event.messages)
+      const catalog = Object.hasOwn(event.tools, "execute") ? await ctx.tool.list() : []
+      const task = taskStateFor(sessionID)
+      const released = task?.released === true
+      const desktopTask = task?.computerUse === true
+      if (desktopTask && !released) {
+        // Slash commands are stripped from the submitted text. Attach the route to the model's
+        // copy of the task, leaving the user's stored text and allowed item names intact.
+        for (let index = event.messages.length - 1; index >= 0; index--) {
+          const message = event.messages[index]
+          if (message.role !== "user") continue
+          event.messages[index] = {
+            ...message,
+            content: [...message.content, { type: "text", text: `<system-reminder>${DESKTOP_REQUEST_INSTRUCTION}</system-reminder>` }],
+          }
+          break
+        }
+      }
+      const hasScreen = state.enabled && !released && activeLock()?.sessionID === sessionID
+      const included = (id: string) => id.startsWith(`${NAMESPACE}_`) || hasScreen && id.startsWith(`${SERVER_NAME}_`)
+      const tools = new Map(Object.keys(event.tools).filter(included).map((id) => [id, id]))
+      for (const tool of catalog) {
+        const namespace = tool.options?.namespace
+        if (tool.options?.codemode && included(tool.id) && (namespace === NAMESPACE || namespace === SERVER_NAME) && !tools.has(tool.id)) {
+          tools.set(tool.id, `tools.${namespace}.${tool.name}`)
+        }
+      }
+      event.system.push({ type: "text", text: safetyInstructions({ ...options, enabled: state.enabled }, tools, released, desktopTask) })
 
+      if (!intent || !hasScreen) return
       try {
-        const hookEvent = event as unknown as { sessionID?: string; messages?: unknown }
-        const sessionID = hookEvent.sessionID ?? ""
-        const intent = updateTaskFromMessages(sessionID, hookEvent.messages)
-        if (!intent) return
-
-        const grants = policyStatus(sessionID || undefined).grants as Array<{ app: string }>
+        const grants = policyStatus(sessionID).grants
         const app = grants.at(-1)?.app
         const observed = getObservation(app)
         const fingerprint = {
@@ -241,13 +337,49 @@ async function setupPlugin(ctx: SetupContext) {
       }
     })
 
+    // Release even if the model errors, is interrupted, or forgets to call release.
+    const lifecycle = new AbortController()
+    const watchSessions = async () => {
+      for await (const event of ctx.event.subscribe({
+        types: [
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.deleted",
+        ],
+        signal: lifecycle.signal,
+      })) {
+        const { sessionID } = event.data
+        try {
+          const lock = activeLock()
+          if (event.type === "session.deleted") {
+            if (permissionGuide?.sessionID === sessionID) stopPermissionGuide()
+            if (pendingTask?.sessionID === sessionID) pendingTask = undefined
+            memoryCache.delete(sessionID)
+            if (lock?.sessionID === sessionID || checkAccess({ sessionID, apps: [] }).alreadyGranted.length) {
+              revokeSession(sessionID)
+            }
+          } else if (lock?.sessionID === sessionID && Date.parse(lock.acquiredAt) <= event.created) {
+            await releaseComputerUse(ctx, sessionID)
+          }
+        } catch (error) {
+          trace("session:release error", error)
+        }
+      }
+    }
+    void watchSessions().catch((error) => {
+      if (!lifecycle.signal.aborted) trace("session:watch error", error)
+    })
+
     trace("setup:done")
-    // 5. Dispose registrations on unload. Sessions hold their own deny rule
-    //    and lock via computer_ctl_release; no global state is mutated here.
     return async () => {
       stopPermissionGuide()
+      lifecycle.abort()
       await hookRegistration.dispose()
+      await promptRegistration.dispose()
+      await skillRegistration.dispose()
       await toolRegistration.dispose()
+      await permissionRegistration.dispose()
       await commandRegistration.dispose()
       await mcpRegistration.dispose()
     }
