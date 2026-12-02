@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { maskSecrets } from "../core/shield.ts"
+import { itemStem, maskSecrets, matchesItemName } from "../core/shield.ts"
 import { POLICY_DATA_DIR } from "./paths.ts"
 
 /** The user's current request per session, in their own words. It decides what text the model
@@ -10,7 +10,18 @@ const TASK_FILE = path.join(POLICY_DATA_DIR, "tasks.json")
 
 /** `at` changes when the user starts something new: a new message, a new approval with a task,
  *  or a reset command. A new `at` means a new step and time budget (src/core/index.ts). */
-type Tasks = Record<string, { task: string; at: string; turn?: string; targets?: string[] }>
+interface TaskRecord {
+  task: string
+  at: string
+  turn?: string
+  targets?: string[]
+  clarifiedTargets?: string[]
+  awaitingItem?: boolean
+  released?: boolean
+  computerUse?: boolean
+}
+
+type Tasks = Record<string, TaskRecord>
 
 function load(): Tasks {
   try {
@@ -28,22 +39,14 @@ function save(tasks: Tasks): void {
 
 /** Record the user's request. `turn` names the user's message (its id); a new message with the
  *  same words is still a new turn. Without `turn`, every call is the user's own new action. */
-export function setTask(sessionID: string, task: string, turn?: string, targets: string[] = []): void {
+export function setTask(sessionID: string, task: string, turn?: string, targets?: string[], options: { computerUse?: boolean } = {}): void {
   const clean = maskSecrets(task.trim()).slice(-400)
-  const cleanTargets = targets
-    .map((value) => maskSecrets(String(value).trim()).toLowerCase())
-    .filter((value) => value.length > 0 && value.length <= 120)
-    .slice(0, 10)
   if (!sessionID || !clean) return
   const tasks = load()
   const current = tasks[sessionID]
-  if (
-    turn !== undefined &&
-    current?.task === clean &&
-    current.turn === turn &&
-    JSON.stringify(current.targets ?? []) === JSON.stringify(cleanTargets)
-  )
-    return
+  // The context hook runs on every model call, including after a clarification.
+  if (turn !== undefined && current?.turn === turn) return
+  const cleanTargets = cleanNames(targets ?? [])
   // Keep the file small: the latest 20 sessions.
   const entries = Object.entries(tasks).filter(([id]) => id !== sessionID).slice(-19)
   const record: (typeof tasks)[string] = {
@@ -51,6 +54,7 @@ export function setTask(sessionID: string, task: string, turn?: string, targets:
     at: stamp(current?.at),
     ...(turn ? { turn } : {}),
     ...(cleanTargets.length ? { targets: cleanTargets } : {}),
+    ...(options.computerUse ? { computerUse: true } : {}),
   }
   save(Object.fromEntries([...entries, [sessionID, record]]))
 }
@@ -58,21 +62,57 @@ export function setTask(sessionID: string, task: string, turn?: string, targets:
 /** Set the named items without touching the task or its budget. */
 export function setTargets(sessionID: string, targets: string[]): void {
   if (!sessionID) return
-  const cleanTargets = targets
-    .map((value) => maskSecrets(String(value).trim()).toLowerCase())
-    .filter((value) => value.length > 0 && value.length <= 120)
-    .slice(0, 10)
+  const cleanTargets = cleanNames(targets)
   const tasks = load()
   const current = tasks[sessionID]
   if (!current || JSON.stringify(current.targets ?? []) === JSON.stringify(cleanTargets)) return
   save({ ...tasks, [sessionID]: { ...current, targets: cleanTargets } })
 }
 
-/** Items the task explicitly names. Empty means no user item may be opened or read. */
-export function targetsFor(sessionID: string | undefined): string[] {
-  if (!sessionID) return []
-  const value = load()[sessionID]?.targets
-  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
+function cleanNames(values: string[]): string[] {
+  const names = values.map((value) => maskSecrets(value.normalize("NFC").trim()).toLowerCase())
+  return [...new Set(names.filter((value) => value.length > 0 && value.length <= 120))].slice(0, 10)
+}
+
+export function taskStateFor(sessionID: string | undefined): TaskRecord | undefined {
+  return sessionID ? load()[sessionID] : undefined
+}
+
+/** Only a refusal that leaves the source unclear asks for a user reply. */
+export function expectItemClarification(sessionID: string | undefined, taskAt: string | undefined): void {
+  if (!sessionID) return
+  const tasks = load()
+  const current = tasks[sessionID]
+  if (!current?.task || current.at !== taskAt || current.awaitingItem || current.released) return
+  save({ ...tasks, [sessionID]: { ...current, awaitingItem: true } })
+}
+
+/** A trusted user reply narrows the current task without replacing its instruction or budget. */
+export function clarifyTaskItem(sessionID: string, task: TaskRecord, turn: string, name: string): boolean {
+  const tasks = load()
+  const current = tasks[sessionID]
+  const [target] = cleanNames([name])
+  if (!current?.task || current.at !== task.at || current.turn !== task.turn || current.turn === turn || !target) return false
+  const previous = current.clarifiedTargets ?? []
+  const specific = previous.find((old) => matchesItemName(old, target)) ?? target
+  save({ ...tasks, [sessionID]: {
+    ...current,
+    turn,
+    clarifiedTargets: cleanNames([specific, ...previous.filter((old) => itemStem(old) !== itemStem(specific))]),
+    awaitingItem: false,
+    released: false,
+  } })
+  return true
+}
+
+/** An explicit release prevents the same user turn from retaking the screen. */
+export function markTaskReleased(sessionID: string): void {
+  if (!sessionID) return
+  const tasks = load()
+  const current = tasks[sessionID]
+  if (current?.released) return
+  // A task can end by asking for a name; its next user message can still answer it.
+  save({ ...tasks, [sessionID]: { ...(current ?? { task: "", at: stamp() }), released: true } })
 }
 
 /** The user asked for a new budget, keeping the task. No session id: every session. */
@@ -90,7 +130,7 @@ export function startNewBudget(sessionID?: string): number {
 
 /** When the current task (and its budget) began. */
 export function taskStartedAt(sessionID: string | undefined): string | undefined {
-  return sessionID ? load()[sessionID]?.at : undefined
+  return taskStateFor(sessionID)?.at
 }
 
 /** A time stamp that always differs from the previous one, even within the same millisecond. */
@@ -100,5 +140,5 @@ function stamp(previous?: string): string {
 }
 
 export function taskFor(sessionID: string | undefined): string | undefined {
-  return sessionID ? load()[sessionID]?.task || undefined : undefined
+  return taskStateFor(sessionID)?.task || undefined
 }

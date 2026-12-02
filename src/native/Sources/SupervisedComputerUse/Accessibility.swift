@@ -337,16 +337,118 @@ func axWindowTitle(_ pid: pid_t) -> String? {
     return nil
 }
 
-func focusedElementInfo() -> [String: Any] {
-    let system = AXUIElementCreateSystemWide()
-    var value: CFTypeRef?
-    let status = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value)
-    guard status == .success else {
+func focusedElementInfo(pid: pid_t? = nil) -> [String: Any] {
+    let source = pid.map { AXUIElementCreateApplication($0) } ?? AXUIElementCreateSystemWide()
+    guard let element = elementAttribute(source, kAXFocusedUIElementAttribute) else {
         return ["focused": false]
     }
-    var info = gateInfo(value as! AXUIElement)
+    var info = gateInfo(element)
     info["focused"] = true
     return info
+}
+
+private func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+    guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+private func lineage(of element: AXUIElement) -> [AXUIElement] {
+    var elements = [element]
+    while elements.count < 40, let parent = elementAttribute(elements.last!, kAXParentAttribute) {
+        if attributeString(parent, kAXRoleAttribute) == "AXApplication" { break }
+        elements.append(parent)
+    }
+    return elements
+}
+
+private func selectionTarget(pid: pid_t, store: AXStore, stateID: String?, ref: String) throws -> AXUIElement {
+    guard stateID == store.stateID, let element = store.element(ref) else {
+        throw CUError.notFound("Stale state. Call computer_observe and use a fresh ref.")
+    }
+    var owner: pid_t = 0
+    guard AXUIElementGetPid(element, &owner) == .success, owner == pid else {
+        throw CUError.notFound("The item ref does not belong to the app receiving the key.")
+    }
+    return element
+}
+
+/// Finder often reports selection on a container (AXSelectedRows/Children), not on each row.
+private func liveSelection(pid: pid_t, expectedPath: [AXUIElement]) -> (focus: AXUIElement, items: [AXUIElement]?)? {
+    let app = AXUIElementCreateApplication(pid)
+    let window = elementAttribute(app, kAXFocusedWindowAttribute)
+    let focused = elementAttribute(app, kAXFocusedUIElementAttribute) ?? window
+    guard let focused else { return nil }
+    let focusPath = lineage(of: focused)
+    let focusRole = attributeString(focused, kAXRoleAttribute)
+    // A text editor or search field doesn't give the same Open action as its list.
+    if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(focusRole ?? "") { return (focused, nil) }
+
+    let lists = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXLayoutArea", "AXScrollArea", "AXGroup"]
+    func selection(in path: [AXUIElement]) -> [AXUIElement]? {
+        for container in path {
+            guard lists.contains(attributeString(container, kAXRoleAttribute) ?? "") else { continue }
+            let rows = attribute(container, kAXSelectedRowsAttribute) as? [AXUIElement]
+            let children = attribute(container, kAXSelectedChildrenAttribute) as? [AXUIElement]
+            if let rows, !rows.isEmpty { return rows }
+            if let children, !children.isEmpty { return children }
+            let entries = attribute(container, kAXRowsAttribute) as? [AXUIElement] ?? childElements(container)
+            // Never accept only a prefix as proof that every selected item is safe.
+            if entries.count <= 400 {
+                let marked = entries.filter { (attribute($0, kAXSelectedAttribute) as? Bool) == true }
+                if !marked.isEmpty { return marked }
+            }
+            if rows != nil || children != nil { return [] }
+        }
+        return nil
+    }
+
+    // If focus is reported as a window or scroll area, inspect the expected item's container
+    // only when it lies under that focus. A selected row in another window can't authorize Open.
+    var selected = selection(in: focusPath)
+    if selected == nil, expectedPath.contains(where: { CFEqual($0, focused) }) {
+        selected = selection(in: expectedPath)
+    }
+    return (focused, selected)
+}
+
+/// AX may return a row or its name cell. Compare AX objects, not their displayed strings.
+private func matchesSelection(_ element: AXUIElement, expected: AXUIElement?) -> Bool {
+    guard let expected else { return false }
+    return lineage(of: element).contains { CFEqual($0, expected) }
+}
+
+/// This query uses scratch refs; even a selection in another window leaves the live store intact.
+func selectedItems(pid: pid_t, store: AXStore, stateID: String?, ref: String?) throws -> [String: Any] {
+    let expectedPath = try ref.map { lineage(of: try selectionTarget(pid: pid, store: store, stateID: stateID, ref: $0)) } ?? []
+    guard let selection = liveSelection(pid: pid, expectedPath: expectedPath) else { return [:] }
+    var result: [String: Any] = ["focusId": String(CFHash(selection.focus))]
+    guard let selected = selection.items else { return result }
+    guard selected.count <= 20 else {
+        result["tooMany"] = true
+        return result
+    }
+
+    result["items"] = selected.compactMap { element -> [String: Any]? in
+        var nodes: [[String: Any]] = []
+        guard let root = walk(element, store: AXStore(), depth: 0, maxDepth: 8, maxNodes: 60, nodes: &nodes) else { return nil }
+        return ["root": root, "nodes": nodes, "matchesRef": matchesSelection(element, expected: expectedPath.first), "id": String(CFHash(element))]
+    }
+    return result
+}
+
+/// Recheck inside the input request so an intervening UI action cannot redirect Open.
+func verifySelectedItem(pid: pid_t, store: AXStore, stateID: String, ref: String) throws {
+    let expected = try selectionTarget(pid: pid, store: store, stateID: stateID, ref: ref)
+    let expectedPath = lineage(of: expected)
+    guard let items = liveSelection(pid: pid, expectedPath: expectedPath)?.items else {
+        throw CUError.selectionUnverified("Could not verify the app's selection before Open. Select the intended item before retrying.")
+    }
+    guard items.count <= 1 else {
+        throw CUError.selectionAmbiguous("More than one item was selected before Open. Select just the intended item before retrying.")
+    }
+    guard let item = items.first, matchesSelection(item, expected: expected) else {
+        throw CUError.selectionChanged("The app's selection changed before Open was sent. Select the intended item before retrying.")
+    }
 }
 
 /// The full text of one element (its value, or its descendants' text), for a scoped read. The

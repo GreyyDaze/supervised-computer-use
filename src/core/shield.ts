@@ -109,11 +109,65 @@ const READ_VERBS = /\b(read|summari[sz]e|summary|find|search|look\s+up|extract|q
 const OPEN_VERBS = /\b(open|edit|update|change|append|rename|move|delete|remove|go\s+to|show)\b/i
 const CREATE_VERBS = /\b(create|make|new|insert|fill|add|write|type|set|compose|draft|resize|turn|enable|disable)\b/i
 
+/** Words that never name an item: articles, kinds of thing, file types, task verbs, the machine itself. */
+const NOT_A_NAME = new Set([
+  "a", "an", "the", "my", "our", "your", "this", "that", "these", "those", "new", "old", "existing", "following", "some", "any", "each", "every", "all", "of", "in", "on", "to", "for", "with", "from", "and", "or", "them", "it",
+  "system", "mac", "computer", "desktop", "local", "saved", "same", "other", "another",
+  "text", "txt", "pdf", "svg", "csv", "doc", "docx", "png", "jpg", "jpeg", "md", "json", "plain", "rich",
+  "file", "files", "note", "notes", "document", "documents", "folder", "folders", "list", "lists", "item", "items", "email", "emails", "message", "messages", "reminder", "reminders", "sheet", "spreadsheet", "image", "photo", "picture",
+  "open", "read", "create", "make", "add", "find", "show", "edit", "delete", "remove", "update", "change", "move", "rename", "write", "help", "please", "then", "into", "called", "named", "titled",
+])
+const ITEM_KIND = "file|note|document|doc|folder|list|email|message|reminder|sheet|spreadsheet|image|photo|picture"
+const FILE_EXTENSION = /(?<=.)\.[a-z0-9]{1,8}$/i
+
+export function itemStem(name: string): string {
+  return name.normalize("NFC").trim().toLowerCase().replace(FILE_EXTENSION, "")
+}
+
+/** A bare name can match a filename stem. An extension supplied by the user is specific. */
+export function matchesItemName(label: string | undefined, name: string): boolean {
+  const target = name.normalize("NFC").trim().toLowerCase()
+  const actual = label?.normalize("NFC").trim().toLowerCase()
+  return !!actual && !!target && (actual === target || (!FILE_EXTENSION.test(target) && itemStem(actual) === target))
+}
+
 /**
- * Scope comes from the user's explicit target list, never from guessing names out
- * of the task sentence. No targets means no user item may be opened or read.
+ * Names of the items the user's own words point at: quoted text, file names with an extension, and
+ * the word in front of "file", "note", "folder"... ("a TODO text file" -> todo, "the black SVG file"
+ * -> black). Taken from the user's request only, so the model never has to pass them and cannot
+ * add one the user did not say.
  */
-export function taskScope(task: string | undefined, targets: string[] = []): Scope {
+export function namesInRequest(task: string | undefined): string[] {
+  const text = (task ?? "").trim()
+  if (!text) return []
+  const names = new Set<string>()
+  const add = (value: string) => {
+    const name = value.normalize("NFC").trim().toLowerCase().replace(/^[^\p{L}\p{N}.]+|[^\p{L}\p{N}]+$/gu, "")
+    if (name.length < 3 || name.length > 80 || NOT_A_NAME.has(itemStem(name))) return
+    names.add(name)
+  }
+  for (const match of text.matchAll(/["“”'‘’`]([^"“”'‘’`\n]{2,80})["“”'‘’`]/g)) add(match[1])
+  // Quoted filenames with spaces were already added above; don't also allow their last word.
+  const unquoted = text.replace(/["“][^"”\n]*["”]|`[^`\n]*`|(?<!\w)['‘][^'’\n]*['’](?!\w)/g, " ")
+  for (const match of unquoted.matchAll(/(?<![\p{L}\p{N}_.-])[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z0-9]{1,8}(?![\p{L}\p{N}_-])/giu)) add(match[0])
+  // Only the word right in front of the kind ("TODO file", "black SVG file"): a file-type word is
+  // skipped to reach the name; articles, prepositions and verbs end the search.
+  const FILE_TYPE = new Set(["text", "txt", "pdf", "svg", "csv", "doc", "docx", "png", "jpg", "jpeg", "md", "json", "plain", "rich"])
+  const before = new RegExp(`\\b((?:[A-Za-z0-9_-]+\\s+){0,2}?[A-Za-z0-9_-]+)\\s+(?:${ITEM_KIND})s?\\b`, "gi")
+  for (const match of text.matchAll(before)) {
+    const words = match[1].split(/\s+/).map((word) => word.toLowerCase().replace(/'s$/, ""))
+    while (words.length && FILE_TYPE.has(words[words.length - 1])) words.pop()
+    const last = words[words.length - 1]
+    if (last && !NOT_A_NAME.has(last)) add(last)
+  }
+  return [...names].slice(0, 10)
+}
+
+/**
+ * Scope comes from the names the user's own request contains (namesInRequest) plus any the model
+ * passed that the request also contains. No targets means no user item may be opened or read.
+ */
+export function taskScope(task: string | undefined, targets: string[] = [], clarified: string[] = []): Scope {
   const words = (task ?? "").trim()
   if (!words) return { kind: "none", targets: [] }
   const kind: ScopeKind = READ_VERBS.test(words)
@@ -123,14 +177,29 @@ export function taskScope(task: string | undefined, targets: string[] = []): Sco
       : CREATE_VERBS.test(words)
         ? "create"
         : "none"
-  return { kind, targets: targets.map((value) => value.toLowerCase()) }
+  // Names the user's own sentence points at count too: the model need not repeat them.
+  const names = namesInRequest(words)
+  const answers = clarified.map((value) => value.normalize("NFC").trim().toLowerCase())
+  const extensions = answers.filter((name) => FILE_EXTENSION.test(name))
+  const specified = [...extensions, ...names.filter((name) =>
+    FILE_EXTENSION.test(name) && !extensions.some((answer) => itemStem(name) === itemStem(answer)),
+  )]
+  const candidates = [...answers, ...targets.map((value) => value.normalize("NFC").trim().toLowerCase()), ...names]
+  const matching = candidates.filter((name) =>
+    specified.includes(name) || !specified.some((specific) => itemStem(name) === itemStem(specific)),
+  )
+  return { kind, targets: [...new Set(matching)] }
 }
 
-/** A label matches only an explicitly named target. */
+/** Text in a control can include a name. Item labels themselves use exact name matching. */
 export function mentionsTarget(text: string | undefined, scope: Scope): boolean {
   if (!text) return false
   const lower = text.toLowerCase()
   return scope.targets.some((target) => lower.includes(target))
+}
+
+export function namesTarget(label: string | undefined, scope: Scope): boolean {
+  return scope.targets.some((target) => matchesItemName(label, target))
 }
 
 // ---------------------------------------------------------------------------
@@ -171,10 +240,10 @@ const STATE_VALUE = new Set([
   "AXMenuButton", "AXColorWell", "AXSegmentedControl", "AXDateField", "AXTimeField",
 ])
 /** A list row's first label is its name; later labels are previews, dates, snippets. */
-const ROW_ROLES = new Set(["AXRow", "AXCell", "AXOutlineRow"])
+const ROW_ROLES = new Set(["AXRow", "AXCell", "AXOutlineRow", "AXLayoutItem"])
 /** Lists of people's own items: notes, emails, files, reminders, messages. Their rows stay
  *  nameless and closed unless the task names the item. An outline is navigation (a sidebar). */
-const ITEM_LISTS = new Set(["AXTable", "AXList", "AXBrowser"])
+const ITEM_LISTS = new Set(["AXTable", "AXList", "AXBrowser", "AXLayoutArea"])
 const NAVIGATION_LISTS = new Set(["AXOutline"])
 
 /** From an element's role and its parents' roles (nearest first): is it one of the user's
@@ -190,18 +259,41 @@ export function isListItem(role: string | undefined, ancestors: string[] | undef
  *  text the agent typed itself. */
 export function itemAllowed(label: string | undefined, scope: Scope, typed?: (text: string) => boolean): boolean {
   const clean = label?.trim()
-  return !clean || mentionsTarget(clean, scope) || !!typed?.(clean)
+  return !clean || namesTarget(clean, scope) || !!typed?.(clean)
 }
 
-function rowInItemList(row: string, byRef: Map<string, AXNode>, parentOf: Map<string, string>): boolean {
-  let current = parentOf.get(row)
-  for (let hops = 0; current && hops < 16; hops++) {
-    const node = byRef.get(current)
-    if (node && ITEM_LISTS.has(node.role)) return true
-    if (node && (NAVIGATION_LISTS.has(node.role) || CONTENT_ROOTS.has(node.role))) return false
-    current = parentOf.get(current)
+/** The name is the item's title or first label; later cells are often dates or previews. */
+export function itemLabel(ref: string, byRef: Map<string, AXNode>, depth = 0): string | undefined {
+  const node = byRef.get(ref)
+  if (!node || depth > 8 || CONTENT_ROOTS.has(node.role) || node.subrole === "AXSecureTextField") return undefined
+  const label = node.title?.trim() || node.value?.trim()
+  if (label) return label
+  for (const child of node.children ?? []) {
+    const text = itemLabel(child, byRef, depth + 1)
+    if (text) return text
   }
-  return false
+  return node.description?.trim() || undefined
+}
+
+/** Index each element by its containing item. A row, its name cell and text count as one item. */
+export function listItems(nodes: AXNode[], includeOutlines = false): Map<string, AXNode> {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const parentOf = parents(nodes)
+  const items = new Map<string, AXNode>()
+  for (const node of nodes) {
+    let item: AXNode | undefined
+    let entry: AXNode | undefined = node
+    for (let depth = 0; entry && depth < 40; depth++) {
+      if (ITEM_LISTS.has(entry.role) || NAVIGATION_LISTS.has(entry.role)) {
+        if (item && (ITEM_LISTS.has(entry.role) || includeOutlines)) items.set(node.ref, item)
+        break
+      }
+      if (CONTENT_ROOTS.has(entry.role)) break
+      if (ROW_ROLES.has(entry.role) || ROW_ROLES.has(entry.subrole ?? "") || entry.role === "AXImage") item = entry
+      entry = byRef.get(parentOf.get(entry.ref) ?? "")
+    }
+  }
+  return items
 }
 
 const hide = (value: string | undefined) => (value ? HIDDEN : value)
@@ -246,6 +338,7 @@ function nearestRow(ref: string, byRef: Map<string, AXNode>, parentOf: Map<strin
 export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean): T[] {
   const byRef = new Map(nodes.map((node) => [node.ref, node as AXNode]))
   const parentOf = parents(nodes)
+  const items = listItems(nodes)
   const rowLabelUsed = new Set<string>()
   // Children are listed before parents in the helper's output; walk in tree order for rows.
   const order = treeOrder(nodes)
@@ -269,18 +362,17 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
         const row = nearestRow(node.ref, byRef, parentOf)
         const first = row ? !rowLabelUsed.has(row) : true
         if (row && node.value) rowLabelUsed.add(row)
-        // In a list of the user's items, even the name stays hidden unless the task names it.
-        const item = row ? rowInItemList(row, byRef, parentOf) : false
-        const shown = item ? itemAllowed(node.value, scope, typed) : first || mentionsTarget(node.value, scope)
+        const shown = first || mentionsTarget(node.value, scope) || items.has(node.ref)
         copy.value = node.value && shown ? cap(node.value, 60) : hide(node.value)
       } else {
         copy.value = hide(node.value)
       }
-      // A row's own name, in a list of the user's items.
-      const ownRow = ROW_ROLES.has(node.role) ? node.ref : nearestRow(node.ref, byRef, parentOf)
-      if (node.role !== "AXStaticText" && ownRow && rowInItemList(ownRow, byRef, parentOf)) {
-        if (!itemAllowed(node.title, scope, typed)) copy.title = hide(node.title)
-        if (!itemAllowed(node.description, scope, typed)) copy.description = hide(node.description)
+      const item = items.get(node.ref)
+      if (item) {
+        const label = itemLabel(item.ref, byRef)
+        for (const key of ["title", "description", "value"] as const) {
+          if (node[key]?.trim() !== label || !itemAllowed(label, scope, typed)) copy[key] = hide(node[key])
+        }
       }
     }
     for (const key of ["title", "description", "value"] as const) if (copy[key] === undefined) delete copy[key]
@@ -316,48 +408,13 @@ function treeOrder<T extends AXNode>(nodes: T[]): T[] {
 /** The named item is open: a selected row, the window, or a document starts with its name. */
 export function targetOpen(nodes: AXNode[], scope: Scope): boolean {
   if (scope.targets.length === 0) return false
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const items = listItems(nodes)
   return nodes.some((node) => {
-    if (node.selected === true && (mentionsTarget(node.title, scope) || mentionsTarget(node.value, scope))) return true
-    if (node.role === "AXWindow" && mentionsTarget(node.title, scope)) return true
-    if (CONTENT_ROOTS.has(node.role) && mentionsTarget(node.value?.split("\n")[0], scope)) return true
-    return false
-  }) || selectedRowNames(nodes).some((name) => mentionsTarget(name, scope))
-}
-
-/** Names inside selected rows (a row's label is often a child static text). */
-function selectedRowNames(nodes: AXNode[]): string[] {
-  const byRef = new Map(nodes.map((node) => [node.ref, node]))
-  const names: string[] = []
-  const collect = (ref: string, depth: number) => {
-    const node = byRef.get(ref)
-    if (!node || depth > 4) return
-    for (const value of [node.title, node.value]) if (value) names.push(value)
-    for (const child of node.children ?? []) collect(child, depth + 1)
-  }
-  for (const node of nodes) if (node.selected === true && ROW_ROLES.has(node.role)) collect(node.ref, 0)
-  return names
-}
-
-/** The names of the selected items in item lists (files, notes, emails), one entry per item.
- *  A key such as Return acts on these, while the focus sits on the list itself. */
-export function selectedItemNames(nodes: AXNode[]): string[][] {
-  const byRef = new Map(nodes.map((node) => [node.ref, node]))
-  const parentOf = parents(nodes)
-  const items: string[][] = []
-  for (const node of nodes) {
-    if (node.selected !== true || NAVIGATION_LISTS.has(node.role) || ITEM_LISTS.has(node.role)) continue
-    if (!rowInItemList(node.ref, byRef, parentOf)) continue
-    const names: string[] = []
-    const collect = (ref: string, depth: number) => {
-      const entry = byRef.get(ref)
-      if (!entry || depth > 4) return
-      for (const value of [entry.title, entry.description, entry.value]) if (typeof value === "string" && value.trim()) names.push(value)
-      for (const child of entry.children ?? []) collect(child, depth + 1)
-    }
-    collect(node.ref, 0)
-    items.push(names)
-  }
-  return items
+    if (node.role === "AXWindow") return namesTarget(node.title, scope)
+    const item = node.selected === true ? items.get(node.ref) : undefined
+    return !!item && namesTarget(itemLabel(item.ref, byRef), scope)
+  })
 }
 
 /** May the model read this element's text? Only for a read task, only on its named item. */
@@ -380,7 +437,19 @@ export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: t
   const node = nodes.find((entry) => entry.ref === ref)
   if (!node) return { ok: false, reason: `Unknown ref ${ref} in this observation.` }
   if (node.subrole === "AXSecureTextField") return { ok: false, reason: "Password fields are never read." }
-  if (mentionsTarget(node.title, scope) || mentionsTarget(node.value?.split("\n")[0], scope) || targetOpen(nodes, scope)) {
+  const items = listItems(nodes)
+  const byRef = new Map(nodes.map((entry) => [entry.ref, entry]))
+  const parentOf = parents(nodes)
+  const windowFor = (entry: AXNode): string | undefined => {
+    for (let ancestor: AXNode | undefined = entry; ancestor; ancestor = byRef.get(parentOf.get(ancestor.ref) ?? "")) {
+      if (ancestor.role === "AXWindow") return ancestor.ref
+    }
+    return undefined
+  }
+  const window = windowFor(node)
+  const item = items.get(ref)
+  if (item ? namesTarget(itemLabel(item.ref, byRef), scope) && ref === item.ref && item.selected === true
+    : window && isContentRole(node.role) && targetOpen(nodes.filter((entry) => windowFor(entry) === window), scope)) {
     return { ok: true }
   }
   return {

@@ -61,6 +61,7 @@ export const NATIVE_METHODS: readonly string[] = [
   "unhide_apps",
   "list_apps",
   "focused_element",
+  "selected_items",
   "window_title",
   "frontmost_app",
   "list_displays",

@@ -50,7 +50,7 @@ import {
   type AppInfo,
   type Policy,
 } from "./security.ts"
-import { auditDecision, grantAccess, revokeSession } from "../policy/index.ts"
+import { auditDecision, expectItemClarification, grantAccess, revokeSession } from "../policy/index.ts"
 import {
   HIDDEN,
   maskSecrets,
@@ -58,7 +58,10 @@ import {
   inputAllowed,
   isListItem,
   itemAllowed,
-  selectedItemNames,
+  itemLabel,
+  listItems,
+  matchesItemName,
+  namesTarget,
   shieldContent,
   shieldMatches,
   shieldOcr,
@@ -95,7 +98,7 @@ const ALL_TOOLS = process.env.COMPUTER_USE_TOOLS !== "core"
 /** What the user's own request allows the model to read (src/core/shield.ts). */
 function currentScope(): Scope {
   const policy = loadPolicy()
-  return taskScope(policy.task, policy.targets)
+  return taskScope(policy.task, policy.targets, policy.clarifiedTargets)
 }
 /** Text the agent typed itself this session: checks against it reveal nothing new. */
 const typedTexts = new Set<string>()
@@ -112,6 +115,7 @@ const sessionBudget = new SessionBudget(maxSteps, timeoutMs)
 /** Inside a wait tool, its polls are free: the wait itself was charged once. */
 const insideWait = new AsyncLocalStorage<true>()
 const watchdog = new Watchdog()
+const failedOpens = new Map<string, { screen?: string; selection: string; reason: SelectionError }>()
 /** Which task the budget belongs to. A new task (a new user message, a new approval with a task,
  *  or the user's reset command) changes it, and only then does a new budget start. The model
  *  cannot change it: no tool of its own writes the task file. */
@@ -124,6 +128,7 @@ function chargeStep(): void {
     budgetKey = key
     sessionBudget.reset()
     watchdog.reset()
+    failedOpens.clear()
   }
   sessionBudget.check()
 }
@@ -164,10 +169,15 @@ type AXNode = {
 
 /** Each ref's role and text (its own title/description/value, else the first text below it), its
  *  parents' roles (nearest first) and its flags: what the safety gate needs. */
-type RefInfo = { role?: string; subrole?: string; text?: string; inSidebar?: boolean; ancestors?: string[]; enabled?: boolean; selected?: boolean }
+type RefInfo = { role?: string; subrole?: string; text?: string; itemName?: string; inSidebar?: boolean; ancestors?: string[]; enabled?: boolean; selected?: boolean }
 
 function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
   const byRef = new Map(nodes.filter((node) => node.ref).map((node) => [node.ref as string, node]))
+  const namedNodes = nodes.filter((node): node is AXNode & TreeNode => !!node.ref && !!node.role)
+  const items = listItems(namedNodes)
+  const namedByRef = new Map(namedNodes.map((node) => [node.ref, node]))
+  const itemNames = new Map(namedNodes.filter((node) => items.get(node.ref) === node)
+    .map((node) => [node.ref, itemLabel(node.ref, namedByRef)]))
   const parent = new Map<string, AXNode>()
   for (const node of nodes) for (const child of node.children ?? []) parent.set(child, node)
   const underOutline = (ref: string) => {
@@ -194,6 +204,7 @@ function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
     role: node.role,
     subrole: node.subrole,
     text: textOf(node),
+    itemName: itemNames.get(items.get(ref)?.ref ?? ""),
     inSidebar: underOutline(ref),
     ancestors: ancestors(ref),
     ...(node.enabled === false ? { enabled: false } : {}),
@@ -454,8 +465,10 @@ function isPress(params: Record<string, unknown>): boolean {
   return typeof params.action === "string" && /^(ax)?press$/i.test(params.action)
 }
 
-async function guardedCall<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
-  if (method !== "ax_action" || !isPress(rawParams)) return guardedCallOnce<T>(method, rawParams)
+type ExpectedItem = { stateId: string; ref: string; name: string }
+
+async function guardedCall<T>(method: string, rawParams: Record<string, unknown> = {}, expected?: ExpectedItem): Promise<T> {
+  if (method !== "ax_action" || !isPress(rawParams)) return guardedCallOnce<T>(method, rawParams, expected)
   // General fallback for any app: a press that cannot work becomes a real click on the element.
   const clickInstead = async (why: string) => {
     const owner = stateOwner(rawParams)
@@ -495,23 +508,30 @@ async function clickInFrontWhenPossible(
 }
 
 /** The budget counts only the time computer tools run, not the model's thinking. */
-async function guardedCallOnce<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
+async function guardedCallOnce<T>(method: string, rawParams: Record<string, unknown> = {}, expected?: ExpectedItem): Promise<T> {
   // While the human answers a dialog or types a secret, nothing runs: no input, no screenshots.
   if (humanBusy) {
     throw new Error(`Paused: ${humanBusy}. Wait for your previous call to return; do not take screenshots or act meanwhile.`)
   }
-  if (insideWait.getStore()) return guardedCallInner<T>(method, rawParams)
+  if (insideWait.getStore()) return guardedCallInner<T>(method, rawParams, expected)
   chargeStep()
   const started = Date.now()
   const humanBefore = humanWaitMs
   try {
-    return await guardedCallInner<T>(method, rawParams)
+    return await guardedCallInner<T>(method, rawParams, expected)
   } finally {
     sessionBudget.addTime(Date.now() - started - (humanWaitMs - humanBefore))
   }
 }
 
-async function guardedCallInner<T>(method: string, rawParams: Record<string, unknown> = {}): Promise<T> {
+function requireCurrentTask(policy: Policy): void {
+  const current = loadPolicy()
+  if (sessionKey(current) !== sessionKey(policy) || current.taskReleased || current.taskAt !== policy.taskAt || current.taskTurn !== policy.taskTurn) {
+    throw new Error("Screen control or the task changed. This action was not sent.")
+  }
+}
+
+async function guardedCallInner<T>(method: string, rawParams: Record<string, unknown>, expected?: ExpectedItem): Promise<T> {
   if (watchdog.blocks(actionSignature(method, rawParams))) {
     throw new Error(
       "Stuck detected: the same action on the same target failed three times in a row. Try a different element or way, or stop and report progress. computer_reset clears this check.",
@@ -519,9 +539,14 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
   }
 
   const params = await clickInFrontWhenPossible(method, confinePaths(method, withLatestState(method, rawParams)))
+  if (REF_METHODS.has(method) && params.stateId !== lastStateId) {
+    throw new Error("Stale state. Call computer_observe and use a fresh ref.")
+  }
   const policy = loadPolicy()
   let inputApp: AppInfo | undefined
+  let typingInList = false
   if (isGated(method)) {
+    if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
     const targets = await targetsFor(method, params)
     const decision = decide(method, params, targets, policy)
     if (!decision.ok) {
@@ -540,12 +565,15 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
       throw new Error("stopped_by_user: the user pressed Esc. Ask the user to approve a new session.")
     }
     if (INPUT_METHODS.has(method) || APP_METHODS.has(method)) await beginSession(policy)
-    if (INPUT_METHODS.has(method)) await guardListItems(method, params, policy)
     // Safety gate v2: one decision per input action, from the live screen.
     if (INPUT_METHODS.has(method)) {
+      if (method !== "press_key") typingInList = await guardListItems(method, params, policy, inputApp) === true
       const handled = await gateAction(method, params, targets, inputApp, policy)
       if (handled) return handled as T
+      // A key can act on a different item if focus moved during a confirmation dialog.
+      if (method === "press_key") await guardListItems(method, params, policy, inputApp, expected)
     }
+    requireCurrentTask(policy)
   }
   // Who approved the app this call reaches, for the audit receipt.
   const approvedVia = inputApp
@@ -573,9 +601,10 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
     method === "type_text" ? params.text : method === "ax_action" && params.action === "set_value" ? params.value : undefined
   if (typeof typed === "string") {
     const scope = currentScope()
-    const searching = scope.targets.some((target) => typed.toLowerCase().includes(target))
+    const searching = namesTarget(typed, scope)
+    const creatingListItem = typingInList && /\b(add|create|make|write|draft|compose|insert|fill)\b/i.test(policy.task ?? "")
     const stateId = typeof params.stateId === "string" ? params.stateId : lastStateId
-    const allowed = searching ? ({ ok: true } as const) : inputAllowed(stateId ? rawStates.get(stateId) : undefined, scope)
+    const allowed = searching || creatingListItem ? ({ ok: true } as const) : inputAllowed(stateId ? rawStates.get(stateId) : undefined, scope)
     if (!allowed.ok) {
       auditCore({ kind: "deny", reason: "outside_task_target", method, sessionID: policy.sessionID })
       throw new Error(allowed.reason)
@@ -595,8 +624,11 @@ async function guardedCallInner<T>(method: string, rawParams: Record<string, unk
   }
 
   try {
-    const result = await bridge.call<T>(method, params)
-    if (method === "get_app_state") {
+    const nativeParams = expected && method === "press_key"
+      ? { ...params, expectedItem: { stateId: expected.stateId, ref: expected.ref } }
+      : params
+    const result = await bridge.call<T>(method, nativeParams)
+    if (method === "get_app_state" && params.scratch !== true) {
       const stateId = (result as { stateId?: unknown }).stateId
       const pid = pidParam(params, "pid")
       if (typeof stateId === "string" && pid) {
@@ -665,28 +697,68 @@ function keyParts(combo: string): { key: string; modifiers: string[] } {
   return { key, modifiers: parts }
 }
 
-/** The user's own items in lists (notes, emails, files, reminders) stay closed unless the task
- *  names them. Enforced here for every app and every model: clicks by ref or by position, and
- *  keys or typing while such an item, or its list, has focus. A new (empty) item, or one holding
- *  text the agent typed itself, is allowed. */
-const ITEM_REFUSED =
-  "Refused: that is one of the user's own items in a list, and the task does not name it, so it stays closed. Do not open existing items; create a new one, or tell the user to name the item they mean."
-/** The last list item the agent picked by name, per app. Return then opens that item, even when
- *  the app does not report which item is selected. Moving the selection with keys clears it. */
-const pickedItem = new Map<number, boolean>()
-const SELECTION_KEYS = /^(up|down|left|right|home|end|page_?up|page_?down|tab|shift\+tab|escape|esc)$/i
-async function guardListItems(method: string, params: Record<string, unknown>, policy: Policy): Promise<void> {
-  const scope = taskScope(policy.task, policy.targets)
-  const refuse = () => {
-    auditCore({ kind: "deny", reason: "unnamed_list_item", method, sessionID: policy.sessionID })
-    throw new Error(ITEM_REFUSED)
+const ITEM_ERRORS = {
+  unnamed_list_item: "The request does not name this item. If an existing item is needed, ask which one to use.",
+  selection_unverified: "Could not verify the selected item. Select the intended item before retrying. If the app still cannot verify it, report that blocker.",
+  selection_changed: "The selection changed or did not land on the intended item. Select the intended item before retrying.",
+  selection_ambiguous: "More than one item is selected. Select just the intended item before retrying.",
+  ambiguous_item: "More than one item matches the request. Narrow by the location or filename the user gave; ask which item to use only if it is still unclear.",
+}
+type SelectionError = "selection_unverified" | "selection_changed" | "selection_ambiguous"
+class ItemGuardError extends Error {
+  readonly reason: keyof typeof ITEM_ERRORS
+
+  constructor(reason: keyof typeof ITEM_ERRORS, unchanged = false) {
+    super(`${reason}: ${unchanged ? "The screen and selection are unchanged since the last failure. " : ""}${ITEM_ERRORS[reason]}`)
+    this.reason = reason
   }
+}
+
+function refuseItem(reason: keyof typeof ITEM_ERRORS, method: string, policy: Policy): never {
+  if (reason === "ambiguous_item" || (reason === "unnamed_list_item" && taskScope(policy.task, policy.targets, policy.clarifiedTargets).targets.length === 0)) {
+    expectItemClarification(policy.sessionID, policy.taskAt)
+  }
+  auditCore({ kind: "deny", reason, method, sessionID: policy.sessionID })
+  throw new ItemGuardError(reason)
+}
+
+const SELECTION_KEYS = /^(up|down|left|right|home|end|page_?up|page_?down|tab|shift\+tab|escape|esc)$/i
+const OPEN_KEYS = /^(cmd|command)\s*\+\s*(o|down)$/i
+const isFinder = (app: AppInfo | undefined) => app?.bundleId?.toLowerCase() === "com.apple.finder" || app?.name === "Finder"
+const isItemField = (role: string | undefined) => role === "AXTextField" || role === "AXTextArea" || role === "AXComboBox" || role === "AXSearchField"
+
+async function readSelection(pid: number, expected?: ExpectedItem) {
+  const result = await bridge.call<{
+    focusId?: string
+    items?: Array<{ id: string; root: string; nodes: TreeNode[]; matchesRef: boolean }>
+    tooMany?: boolean
+  }>("selected_items", { pid, stateId: expected?.stateId, ref: expected?.ref })
+  return {
+    focusId: result.focusId,
+    tooMany: result.tooMany,
+    items: result.items?.map(({ id, root, nodes, matchesRef }) => ({
+      id,
+      name: itemLabel(root, new Map(nodes.map((node) => [node.ref, node]))),
+      matchesRef,
+    })),
+  }
+}
+
+/** An item may be touched when the task names it, the agent typed it, or it is a new empty text field.
+ *  An unlabeled icon, row or cell is not a new item: it is an item we cannot name, so it stays closed. */
+function touchAllowed(label: string | undefined, role: string | undefined, scope: Scope): boolean {
+  if (label?.trim()) return itemAllowed(label, scope, typedByAgent)
+  return isItemField(role)
+}
+
+async function guardListItems(method: string, params: Record<string, unknown>, policy: Policy, app?: AppInfo, expected?: ExpectedItem): Promise<true | void> {
+  const scope = taskScope(policy.task, policy.targets, policy.clarifiedTargets)
+  const refuse = (label: string | undefined) => refuseItem(label?.trim() ? "unnamed_list_item" : "selection_unverified", method, policy)
   if (method === "click_ref" || method === "ax_action") {
     const info = refTarget(params)
     if (info && isListItem(info.role, info.ancestors)) {
-      if (!itemAllowed(info.text, scope, typedByAgent)) refuse()
-      const owner = stateOwner(params)
-      if (owner) pickedItem.set(owner, true)
+      const label = info.itemName ?? info.text
+      if (!touchAllowed(label, info.role, scope)) refuse(label)
     }
     return
   }
@@ -694,42 +766,48 @@ async function guardListItems(method: string, params: Record<string, unknown>, p
     const x = method === "drag" ? params.x1 : params.x
     const y = method === "drag" ? params.y1 : params.y
     const info = await bridge.call<ElementInfo>("element_at_point", { frameId: params.frameId, x, y }).catch(() => undefined)
-    if (info?.found === false || !info?.role) return
-    if (isListItem(info.role, info.ancestors) && !itemAllowed(info.title || info.description || info.value, scope, typedByAgent)) refuse()
+    // Nothing identified under the pointer: a double-click or drag could open or move an item
+    // we cannot name, so only a plain click goes through.
+    if (info?.found === false || !info?.role) {
+      if (method === "drag" || Number(params.count ?? 1) >= 2) refuse(undefined)
+      return
+    }
+    const label = info.title || info.value || info.description
+    if (isListItem(info.role, info.ancestors) && !touchAllowed(label, info.role, scope)) refuse(label)
     return
   }
   if (method === "type_text" || method === "press_key") {
     // App commands (cmd+n, cmd+s) are not item navigation.
     // (Open, cmd+o and cmd+down, acts on the selected item, so it is checked like Return.)
-    if (
-      method === "press_key" &&
-      /\b(cmd|command|ctrl|control|option|alt)\s*\+/i.test(String(params.key ?? "")) &&
-      !/^(cmd|command)\s*\+\s*(o|down)$/i.test(String(params.key ?? "").trim())
-    )
-      return
-    const info = await bridge.call<ElementInfo>("focused_element").catch(() => undefined)
-    if (!info?.role || info.focused === false) return
-    if (!isListItem(info.role, info.ancestors)) return
-    // Typing into a new item's field (empty, or the agent's own text) is how items are created.
-    const field = info.role === "AXTextField" || info.role === "AXTextArea" || info.role === "AXComboBox"
-    if (field && itemAllowed(info.value || info.title, scope, typedByAgent)) return
-    if (!field && method === "press_key" && info.pid) {
-      const key = String(params.key ?? "").trim()
-      // Arrow keys only move the selection; the key that opens an item is checked against it.
-      if (SELECTION_KEYS.test(key)) {
-        pickedItem.delete(info.pid)
-        return
+    const key = String(params.key ?? "").trim()
+    const opens = OPEN_KEYS.test(key)
+    if (method === "press_key" && (/\b(cmd|command|ctrl|control|option|alt)\s*\+/i.test(key) && !opens || SELECTION_KEYS.test(key))) return
+    const pid = pidParam(params, "targetPID") ?? lastObservedPid
+    const info = await bridge.call<ElementInfo>("focused_element", { pid }).catch(() => undefined)
+    const onList = info?.focused !== false && info?.pid === pid && isListItem(info?.role, info?.ancestors)
+    const field = isItemField(info?.role)
+    if (method === "press_key" && (expected || opens && isFinder(app) || onList && !field)) {
+      if (!pid) return refuseItem("selection_unverified", method, policy)
+      const selected = await readSelection(pid, expected)
+      const items = selected.items ?? []
+      if (selected.tooMany || (expected || isFinder(app)) && items.length > 1) {
+        refuseItem("selection_ambiguous", method, policy)
       }
-      // The focus is on the list; the key acts on the selected items. Check those.
-      const state = await bridge
-        .call<{ nodes?: TreeNode[] }>("get_app_state", { pid: info.pid, maxDepth: 10, maxNodes: 400 })
-        .catch(() => undefined)
-      const selected = state?.nodes ? selectedItemNames(state.nodes) : []
-      const named = (names: string[]) => names.length === 0 || names.some((name) => itemAllowed(name, scope, typedByAgent))
-      if (selected.length > 0 && selected.every(named)) return
-      if (selected.length === 0 && pickedItem.get(info.pid)) return
+      if (expected && selected.items && !items.some((item) => item.matchesRef)) {
+        refuseItem("selection_changed", method, policy)
+      }
+      if (!items.length || items.some((item) => !item.name)) refuseItem("selection_unverified", method, policy)
+      if (expected && items[0].name?.normalize("NFC").toLowerCase() !== expected.name.normalize("NFC").toLowerCase()) {
+        refuseItem("selection_changed", method, policy)
+      }
+      if (!items.every((item) => itemAllowed(item.name, scope, typedByAgent))) refuseItem("unnamed_list_item", method, policy)
+      return
     }
-    refuse()
+    if (!onList) return
+    // Typing into a new item's field (empty, or the agent's own text) is how items are created.
+    const label = info?.value ?? info?.title
+    if (!field || !itemAllowed(label, scope, typedByAgent)) refuse(label)
+    return true
   }
 }
 
@@ -748,7 +826,7 @@ async function gateFacts(method: string, params: Record<string, unknown>, target
     target = toTarget(info)
     pid ??= info?.pid
   } else if (method === "type_text" || method === "press_key") {
-    const info = await bridge.call<ElementInfo>("focused_element").catch(() => undefined)
+    const info = await bridge.call<ElementInfo>("focused_element", { pid: pid ?? lastObservedPid }).catch(() => undefined)
     target = toTarget(info)
     pid ??= info?.pid
   }
@@ -867,7 +945,8 @@ function text(value: unknown) {
 }
 
 function failure(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error)
+  const raw = error instanceof Error ? error.message : String(error)
+  const message = /stale state/i.test(raw) ? "Stale state: the screen changed. Call computer_observe and use a fresh ref." : raw
   return { content: [{ type: "text" as const, text: `computer-use error: ${message}` }], isError: true }
 }
 
@@ -999,17 +1078,20 @@ function unnamedControls(view: TreeNode[]): number {
   ).length
 }
 
-/** No app given: the app observed last, else the app in front. */
+async function bringForward(pid: number, settleMs: number): Promise<void> {
+  const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
+  if (!front?.pid || front.pid === pid) return
+  const activation = await insideWait.run(true, () => guardedCall<{ dryRun?: boolean }>("activate_app", { pid })).catch(() => undefined)
+  if (activation && !activation.dryRun) await sleep(settleMs)
+}
+
 /** Keys and typing go to the app the agent works in. When the user clicked into another app
  *  (for example the terminal, to answer a question), bring the working app back first. */
 async function backToWorkingApp(targetPID?: number): Promise<void> {
-  if (targetPID || !lastObservedPid) return
-  const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
-  if (!front?.pid || front.pid === lastObservedPid) return
-  await bridge.call("activate_app", { pid: lastObservedPid }).catch(() => undefined)
-  await sleep(150)
+  if (!targetPID && lastObservedPid) await bringForward(lastObservedPid, 150)
 }
 
+/** No app given: the app observed last, else the app in front. */
 async function defaultPid(): Promise<number> {
   if (lastObservedPid) return lastObservedPid
   const front = await bridge.call<{ pid?: number }>("frontmost_app")
@@ -1020,11 +1102,7 @@ async function defaultPid(): Promise<number> {
 async function observeApp(pid: number, appName: string | undefined, options: ObserveOptions): Promise<Observed> {
   // A background window's AX tree can disagree with what is drawn. Bring the
   // target forward before capturing it so refs and the visible window match.
-  const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
-  if (front?.pid && front.pid !== pid) {
-    await bridge.call("activate_app", { pid }).catch(() => undefined)
-    await sleep(120)
-  }
+  await bringForward(pid, 120)
   const result = await guardedCall<{
     stateId: string
     nodes: TreeNode[]
@@ -1963,6 +2041,7 @@ async function approveAppForSession(identifier: string): Promise<boolean> {
     return false
   }
   try {
+    requireCurrentTask(policy)
     const apps = [...new Set([name, app.bundleId, identifier].filter((value): value is string => !!value))]
     grantAccess({ sessionID: policy.sessionID, apps, approvedVia: "native_prompt" })
     auditDecision("tool", policy.sessionID, { reason: "native_approval", app: name, apps })
@@ -2091,24 +2170,104 @@ server.registerTool(
 const PRESSABLE = ["AXButton", "AXMenuItem", "AXMenuBarItem", "AXRadioButton", "AXCheckBox", "AXTab", "AXLink",
   "AXPopUpButton", "AXMenuButton", "AXDisclosureTriangle", "AXSegmentedControl", "AXRow", "AXCell", "AXStaticText", "AXImage"]
 
+async function openFingerprint(pid: number, selection: Awaited<ReturnType<typeof readSelection>>) {
+  // Compare live screens only after a failure. A new observation alone must not clear the refusal.
+  const state = await bridge.call<{ nodes: TreeNode[] }>("get_app_state", { pid, maxDepth: 10, maxNodes: 400, scratch: true })
+    .catch(() => undefined)
+  return {
+    selection: hash(JSON.stringify(selection)),
+    screen: state && hash(JSON.stringify(state.nodes.map((node) => [snapshotKey(node), node.selected === true]))),
+  }
+}
+
+async function openNamedItem(name: string, targetPID: number, appName?: string) {
+  const policy = loadPolicy()
+  const scope = taskScope(policy.task, policy.targets, policy.clarifiedTargets)
+  const targets = scope.targets.filter((target) => matchesItemName(name, target) || matchesItemName(target, name))
+  const method = "press_key"
+  const openParams = { key: "cmd+o", targetPID }
+  if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
+  const app = await appForPid(targetPID)
+  const access = decide(method, openParams, [app], policy)
+  if (!access.ok) throw new Error(access.message)
+  if (!targets.length) refuseItem("unnamed_list_item", method, policy)
+
+  // An item can have several AX nodes (row, cell, name). Count it once and never
+  // pick an index on the user's behalf. Finder can use an outline for its file list.
+  const latest = latestStateByPid.get(targetPID)
+  const stateId = latest && latest === lastStateId && snapshots.has(latest) ? latest : (
+    await observeApp(targetPID, appName, observeOptionsByPid.get(targetPID) ?? { maxDepth: 10, maxNodes: 400 })
+  ).stateId
+  const snapshot = snapshots.get(stateId)!
+  const byRef = new Map(snapshot.nodes.map((node) => [node.ref, node]))
+  const matches = [...new Set(listItems(snapshot.nodes, isFinder(app)).values())].flatMap((item) => {
+    const label = itemLabel(item.ref, byRef)
+    return label && targets.some((target) => matchesItemName(label, target)) ? [{ item, label }] : []
+  })
+  if (matches.length > 1) refuseItem("ambiguous_item", method, policy)
+  const match = matches[0]
+  if (!match || !matchesItemName(match.label, name)) {
+    throw new Error("item_not_found: The named item is not in this view. Look in the location the user gave; if it is still missing, report that.")
+  }
+
+  const { item, label } = match
+  const expected = { stateId, ref: item.ref, name: label }
+  const key = `${targetPID}:${label.normalize("NFC").toLowerCase()}`
+  const selection = await readSelection(targetPID, expected)
+  const previous = failedOpens.get(key)
+  if (previous) {
+    const current = await openFingerprint(targetPID, selection)
+    const changed = current.screen && previous.screen && current.screen !== previous.screen
+    if (!changed && current.selection === previous.selection) throw new ItemGuardError(previous.reason, true)
+  }
+
+  try {
+    if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", method, policy)
+    if (!selection.items?.[0]?.matchesRef) {
+      // Finder treats a click on some already-selected names as Rename. If AX cannot
+      // tell whether the previously selected row still has focus, leave it alone.
+      if (!selection.items && item.selected === true) refuseItem("selection_unverified", method, policy)
+      requireCurrentTask(policy)
+      await guardedCall("click_ref", { stateId, ref: item.ref, targetPID, button: "left", count: 1 })
+      await sleep(100) // Let the app apply the click before reading its live selection.
+    }
+    requireCurrentTask(policy)
+    const sent = await guardedCall<Record<string, unknown>>(method, openParams, expected)
+    if (sent.key !== openParams.key) return withBudget(sent)
+    failedOpens.delete(key)
+    // Open may have switched to another app. Do not pull the source app back to
+    // the front or infer that the destination opened from a posted key alone.
+    return withBudget({ ...sent, openSent: { name: label } })
+  } catch (error) {
+    const reason = error instanceof ItemGuardError ? error.reason
+      : error instanceof Error ? error.message.split(":", 1)[0] : undefined
+    if (reason === "selection_unverified" || reason === "selection_changed" || reason === "selection_ambiguous") {
+      const current = await readSelection(targetPID, expected).catch(() => selection)
+      failedOpens.set(key, { ...await openFingerprint(targetPID, current), reason })
+    }
+    throw error
+  }
+}
+
 server.registerTool(
   "computer_press",
   {
     description:
-      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`. To open a file or item the user named (a file in Finder, a note), pass `open: true`: it selects the item, then presses cmd+o.",
+      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`. For a named file or list item, `open: true` sends Open only after verifying the live selection. Observe where the item should open to confirm.",
     inputSchema: {
       name: z.string().describe("The control's visible name, e.g. Save, Table, Appearance."),
       pid: z.number().int().optional().describe("The app's pid. Default: the app observed last."),
       appName: z.string().optional(),
       role: z.string().optional().describe("Narrow by role, e.g. AXButton."),
       index: z.number().int().optional().describe("Which match, from the list returned when several share the name."),
-      open: z.boolean().optional().describe("Double-click to open the named file or item."),
+      open: z.boolean().optional().describe("Verify and open a uniquely named list item. `index` and `role` only apply to controls."),
     },
   },
   async ({ name, pid, appName, role, index, open }) => {
     try {
       const target = pid ?? (appName ? await resolvePid(appName) : lastObservedPid)
       if (!target) throw new Error("Nothing observed yet. Pass pid or appName.")
+      if (open) return await asOneStep(() => openNamedItem(name, target, appName))
       const wanted = name.trim().toLowerCase()
       const find = (view: TreeNode[]) => {
         const named = (node: TreeNode) =>
@@ -2144,14 +2303,6 @@ server.registerTool(
       }
       const chosen = (index === undefined ? top : matches)[index ?? 0]
       if (!chosen) return failure(`No match at index ${index}.`)
-      if (open) {
-        // Select it, then use the app's Open command. (A click with count 2 only selects in Finder.)
-        const clickParams = { stateId, ref: chosen.ref, button: "left", count: 1, modifiers: [] as string[] }
-        await guardedCall<Record<string, unknown>>("click_ref", clickParams)
-        const openParams = { key: "cmd+o", targetPID: target }
-        const opened = await guardedCall<Record<string, unknown>>("press_key", openParams)
-        return withChanges({ ...opened, opened: { name, ref: chosen.ref, role: chosen.role } }, openParams)
-      }
       const params = { stateId, ref: chosen.ref, action: "press" }
       const result = await guardedCall<Record<string, unknown>>("ax_action", params)
       return withChanges({ ...result, pressed: { name, ref: chosen.ref, role: chosen.role } }, params)

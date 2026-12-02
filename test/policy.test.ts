@@ -51,6 +51,21 @@ test("revoke clears grants and releases the lock", () => {
   assert.ok(status.auditCount > 0)
 })
 
+test("a per-task release keeps session approval but frees the screen lock", () => {
+  policy.grantAccess({ sessionID: "s5", apps: ["Reminders"] })
+  policy.revokeSession("s5", { keepGrants: true })
+  const afterTask = policy.policyStatus("s5")
+  assert.deepEqual(afterTask.grants.map((grant) => grant.app), ["Reminders"])
+  assert.equal(afterTask.lock, null)
+
+  // The next task re-takes the lock without a new grant.
+  policy.grantAccess({ sessionID: "s5", apps: [], approvedVia: "session_reused" })
+  assert.equal(policy.checkAccess({ sessionID: "s5", apps: ["Reminders"] }).lock?.sessionID, "s5")
+
+  policy.revokeSession("s5")
+  assert.deepEqual(policy.policyStatus("s5").grants, [])
+})
+
 test("a refused lock writes no grants", () => {
   policy.grantAccess({ sessionID: "holder", apps: ["TextEdit"] })
   assert.throws(() => policy.grantAccess({ sessionID: "intruder", apps: ["Notes"] }), /session holder/)

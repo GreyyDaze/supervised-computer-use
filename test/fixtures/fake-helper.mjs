@@ -17,6 +17,11 @@ const apps = [
 // FAKE_SETTINGS_TITLE set: System Settings is running, in front, showing that page ("" = unreadable).
 const settingsTitle = process.env.FAKE_SETTINGS_TITLE
 if (settingsTitle !== undefined) apps.unshift({ pid: 104, name: "System Settings", bundleId: "com.apple.systempreferences" })
+const desktopTodo = process.env.FAKE_DESKTOP_TODO === "1"
+const finder = { pid: 105, name: "Finder", bundleId: "com.apple.finder" }
+const reminders = { pid: 106, name: "Reminders", bundleId: "com.apple.reminders" }
+if (desktopTodo) apps.push(finder, reminders)
+let frontmost = apps[0]
 // Safety gate facts. FAKE_FOCUSED / FAKE_POINT / FAKE_MENU: JSON of what the helper would report.
 const json = (name, fallback) => (process.env[name] ? JSON.parse(process.env[name]) : fallback)
 const focused = json("FAKE_FOCUSED", { focused: true, pid: 101, role: "AXTextArea", ancestors: ["AXScrollArea", "AXWindow", "AXApplication"] })
@@ -53,9 +58,79 @@ const ocrLines = ["New Note", "Groceries", SECRET_KEY, "dentist at 5"]
 // FAKE_RETURN_ADDS=1: each Return adds a row to TextEdit, like a list app saving an item.
 const addedRows = []
 
+const todoText = "Water the plants\nReturn library books\n"
+let finderFolder = "Home"
+let finderSelection = []
+let openDocument
+let reminderDraft
+const savedReminders = []
+let liveState
+let desktopStateNumber = 0
+
+// A test can change these facts between native calls, as if the user changed the screen.
+const finderControls = () => process.env.FAKE_FINDER_STATE
+  ? JSON.parse(fs.readFileSync(process.env.FAKE_FINDER_STATE, "utf8"))
+  : {}
+const selectedFiles = (controls) => Object.hasOwn(controls, "selection") ? controls.selection : finderSelection
+const finderFiles = (controls) => finderFolder === "Desktop" ? [
+  { ref: "f-todo", name: "TODO.txt" },
+  { ref: "f-private", name: "Personal.txt" },
+  ...(controls.duplicate ? [{ ref: "f-other", name: "TODO.md" }] : []),
+] : []
+const finderNodes = () => {
+  const controls = finderControls()
+  const files = finderFiles(controls)
+  const selection = selectedFiles(controls)
+  return [
+    ...files.flatMap(({ ref, name }) => [
+      { ref: `${ref}-name`, role: "AXStaticText", value: name },
+      { ref, role: "AXRow", children: [`${ref}-name`], ...(selection?.includes(ref) ? { selected: true } : {}) },
+    ]),
+    { ref: "f-list", role: "AXTable", children: files.map(({ ref }) => ref) },
+    { ref: "f-view", role: "AXButton", title: controls.viewLabel ?? "List view" },
+    { ref: "f-window", role: "AXWindow", title: finderFolder, children: ["f-list", "f-view"] },
+  ]
+}
+const reminderNodes = () => {
+  const rows = savedReminders.flatMap((value, index) => [
+    { ref: `r-name-${index}`, role: "AXStaticText", value },
+    { ref: `r-row-${index}`, role: "AXRow", children: [`r-name-${index}`] },
+  ])
+  if (reminderDraft !== undefined) rows.push({ ref: "r-draft", role: "AXTextField", value: reminderDraft })
+  return [
+    ...rows,
+    { ref: "r-list", role: "AXList", children: rows.filter((node) => node.role !== "AXStaticText").map((node) => node.ref) },
+    { ref: "r-add", role: "AXButton", title: "New Reminder" },
+    { ref: "r-window", role: "AXWindow", title: "Reminders", children: ["r-add", "r-list"] },
+  ]
+}
+
+function checkRef(stateId, ref) {
+  if (stateId !== liveState?.stateId || !liveState.nodes.some((node) => node.ref === ref)) {
+    throw Object.assign(new Error("Stale state. Use a fresh ref."), { code: "not_found" })
+  }
+}
+
+function selectionResult(selection, labelFor, expectedRef, focusId) {
+  if (selection == null) return { focusId }
+  return {
+    focusId,
+    items: selection.map((ref) => ({
+      id: ref,
+      root: "scratch-root",
+      nodes: [
+        { ref: "scratch-name", role: "AXStaticText", value: labelFor(ref) },
+        { ref: "scratch-root", role: "AXRow", children: ["scratch-name"] },
+      ],
+      matchesRef: ref === expectedRef,
+    })),
+  }
+}
+
 const handlers = {
+  permissions: () => ({ axTrusted: true, screenRecordingAvailable: true, screenRecordingGranted: true, escStopAvailable: true }),
   list_apps: () => ({ apps }),
-  frontmost_app: () => apps[0],
+  frontmost_app: () => frontmost,
   window_title: (params) => ({ title: params.pid === 104 && settingsTitle ? settingsTitle : null }),
   host_app: () => ({ found: true, viaParent: true, apps: [{ pid: 103, name: "Terminal", bundleId: "com.apple.Terminal" }], excludedFromScreenshots: true }),
   stop_status: status,
@@ -64,19 +139,135 @@ const handlers = {
   hide_apps: (params) => ({ hidden: params.pids ?? [] }),
   unhide_apps: (params) => ({ unhidden: params.pids ?? [] }),
   // A tiny TextEdit window: text (no press action), a working button, a button whose press fails.
-  focused_element: () => focused,
+  focused_element: ({ pid }) => {
+    if (desktopTodo && pid === finder.pid) return { focused: true, pid, role: "AXTable", ancestors: ["AXWindow"] }
+    if (desktopTodo && pid === reminders.pid) return reminderDraft === undefined
+      ? { focused: true, pid, role: "AXWindow" }
+      : { focused: true, pid, role: "AXTextField", value: reminderDraft, ancestors: ["AXList", "AXWindow"] }
+    return focused
+  },
+  selected_items: ({ pid, stateId, ref }) => {
+    if (ref) checkRef(stateId, ref)
+    if (pid === finder.pid) {
+      const controls = finderControls()
+      const files = finderFiles(controls)
+      return selectionResult(selectedFiles(controls), (ref) => files.find((file) => file.ref === ref)?.name, ref, "f-list")
+    }
+    if (pid === 102) return selectionResult(notesSelected ? [notesSelected] : [], (ref) => ref === "n4" ? "Groceries" : "Server keys", ref, "n3")
+    return {}
+  },
   element_at_point: () => pointed,
   menu_info: () => menu,
   record_status: () => ({ recording: false }),
   capture_display: () => ({ screenshot: "", frame: { frameId: "frame-1", width: 100, height: 100 } }),
   click: () => ({ ok: true }),
   press_key: (params) => {
+    const receivingPid = params.targetPID ?? frontmost.pid
+    if (desktopTodo && receivingPid === finder.pid) {
+      if (params.key === "cmd+shift+d") {
+        finderFolder = "Desktop"
+        finderSelection = []
+      }
+      if (params.key === "cmd+o") {
+        const controls = finderControls()
+        const selection = Object.hasOwn(controls, "selectionAtOpen") ? controls.selectionAtOpen : selectedFiles(controls)
+        const { stateId, ref } = params.expectedItem ?? {}
+        checkRef(stateId, ref)
+        const file = finderFiles(controls).find((file) => file.ref === selection?.[0])
+        const code = selection == null ? "selection_unverified" : selection.length > 1 ? "selection_ambiguous"
+          : file?.ref !== ref ? "selection_changed" : undefined
+        if (code) throw Object.assign(new Error("Finder's live selection did not match at dispatch."), { code })
+        record({ event: "open_dispatched", name: file.name })
+        openDocument = file.name
+        frontmost = apps.find((app) => app.pid === 101)
+      }
+    }
+    if (desktopTodo && receivingPid === reminders.pid && params.key === "return" && reminderDraft) {
+      savedReminders.push(reminderDraft)
+      reminderDraft = undefined
+    }
     if (process.env.FAKE_RETURN_ADDS && params.key === "return") {
       addedRows.push({ ref: `r${addedRows.length + 1}`, role: "AXButton", title: `Item ${addedRows.length + 1}` })
     }
     return { ok: true, key: params.key }
   },
-  get_app_state: (params) => params.pid === 102 ? { stateId: "state-102", roots: ["n1"], nodes: notesNodes() } : ({
+  get_app_state: (params) => {
+    const state = desktopTodo ? desktopAppState(params) : staticAppState(params)
+    if (params.scratch) return { ...state, stateId: `scratch-${params.pid}` }
+    liveState = state
+    return state
+  },
+  ax_action: (params) => {
+    if (params.ref === "e4") throw new Error("AX press failed on e4.")
+    if (desktopTodo && params.ref === "r-add") {
+      checkRef(params.stateId, params.ref)
+      reminderDraft = ""
+    }
+    return { ok: true, ref: params.ref }
+  },
+  click_ref: (params) => {
+    if (desktopTodo && params.ref.startsWith("f-")) {
+      checkRef(params.stateId, params.ref)
+      finderSelection = [params.ref]
+    }
+    return { clicked: true, ref: params.ref }
+  },
+  ocr: () => ({ text: ocrLines }),
+  find_text: (params) => ({
+    matches: ocrLines
+      .filter((line) => line.toLowerCase().includes(String(params.query).toLowerCase()))
+      .map((line) => ({ text: line, x: 10, y: 10, width: 5, height: 5, confidence: 1, frameId: params.frameId })),
+  }),
+  clipboard_read: () => ({ text: `password: ${SECRET_KEY}`, length: 46 }),
+  element_text: (params) => {
+    if (desktopTodo && params.ref === "d-body") {
+      checkRef(params.stateId, params.ref)
+      return { ref: params.ref, text: todoText.slice(0, params.maxChars) }
+    }
+    return { ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }
+  },
+  list_windows: () => ({
+    windows: [
+      { windowId: 1, pid: 101, owner: "TextEdit", title: openDocument ?? "Untitled" },
+      { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
+    ],
+  }),
+  launch_app: (params) => {
+    if (desktopTodo) {
+      frontmost = apps.find((app) => [app.name, app.bundleId].includes(params.identifier)) ?? frontmost
+    }
+    return { launched: params.identifier }
+  },
+  activate_app: ({ pid }) => {
+    if (desktopTodo) frontmost = apps.find((app) => app.pid === pid) ?? frontmost
+    return { activated: pid }
+  },
+  type_text: (params) => {
+    if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })
+    if (params.text === "PRESS_ESC" && armed) {
+      stopped = true
+      armed = false
+      out({ event: "user_stop", key: "escape", at: new Date().toISOString() })
+    }
+    if (desktopTodo && (params.targetPID ?? frontmost.pid) === reminders.pid && reminderDraft !== undefined) reminderDraft += params.text
+    return { ok: true, length: String(params.text ?? "").length }
+  },
+}
+
+function desktopAppState(params) {
+  const stateId = `desktop-${++desktopStateNumber}`
+  if (params.pid === finder.pid) return { stateId, roots: ["f-window"], nodes: finderNodes() }
+  if (params.pid === reminders.pid) return { stateId, roots: ["r-window"], nodes: reminderNodes() }
+  if (params.pid === 101 && openDocument) return { stateId, roots: ["d-window"], nodes: [
+    { ref: "d-body", role: "AXTextArea", value: todoText },
+    { ref: "d-window", role: "AXWindow", title: openDocument, children: ["d-body"] },
+  ] }
+  return staticAppState(params)
+}
+
+function staticAppState(params) {
+  if (params.pid === 102) return { stateId: "state-102", roots: ["n1"], nodes: notesNodes() }
+  return {
     ...(params.includeScreenshot ? { screenshot: "iVBORw0KGgo=", frame: { frameId: "frame-2", width: 10, height: 10 } } : {}),
     stateId: `state-${params.pid}`,
     roots: params.pid === 101 ? ["e1"] : [],
@@ -96,36 +287,7 @@ const handlers = {
             { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...addedRows.map((row) => row.ref), ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"] : [])] },
           ]
         : [],
-  }),
-  ax_action: (params) => {
-    if (params.ref === "e4") throw new Error("AX press failed on e4.")
-    return { ok: true, ref: params.ref }
-  },
-  click_ref: (params) => ({ clicked: true, ref: params.ref }),
-  ocr: () => ({ text: ocrLines }),
-  find_text: (params) => ({
-    matches: ocrLines
-      .filter((line) => line.toLowerCase().includes(String(params.query).toLowerCase()))
-      .map((line) => ({ text: line, x: 10, y: 10, width: 5, height: 5, confidence: 1, frameId: params.frameId })),
-  }),
-  clipboard_read: () => ({ text: `password: ${SECRET_KEY}`, length: 46 }),
-  element_text: (params) => ({ ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }),
-  list_windows: () => ({
-    windows: [
-      { windowId: 1, pid: 101, owner: "TextEdit", title: "Untitled" },
-      { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
-    ],
-  }),
-  launch_app: (params) => ({ launched: params.identifier }),
-  type_text: (params) => {
-    if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })
-    if (params.text === "PRESS_ESC" && armed) {
-      stopped = true
-      armed = false
-      out({ event: "user_stop", key: "escape", at: new Date().toISOString() })
-    }
-    return { ok: true, length: String(params.text ?? "").length }
-  },
+  }
 }
 
 readline.createInterface({ input: process.stdin }).on("line", (line) => {

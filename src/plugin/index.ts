@@ -11,9 +11,9 @@ import {
 } from "./config.ts"
 import { createTools, type CtxLike } from "./tools.ts"
 import { safetyInstructions } from "./safety.ts"
-import { extractIntent, latestUserTurn } from "./intent.ts"
+import { updateTaskFromMessages } from "./intent.ts"
 import { loadMode, saveMode, MODES, type Mode } from "../core/gate.ts"
-import { clearStaleSession, policyStatus, setTask, startNewBudget } from "../policy/index.ts"
+import { clearStaleSession, policyStatus, startNewBudget } from "../policy/index.ts"
 import { describe, forScreen, guideSetup, missingSteps, readPermissions, showNotification } from "../core/permission-setup.ts"
 import {
   getObservation,
@@ -194,11 +194,8 @@ async function setupPlugin(ctx: SetupContext) {
       try {
         const hookEvent = event as unknown as { sessionID?: string; messages?: unknown }
         const sessionID = hookEvent.sessionID ?? ""
-        const intent = extractIntent(hookEvent.messages)
+        const intent = updateTaskFromMessages(sessionID, hookEvent.messages)
         if (!intent) return
-        // The user's own latest message decides what text the model may read.
-        // A new user message is a new task, with a new step and time budget.
-        if (sessionID) setTask(sessionID, intent, latestUserTurn(hookEvent.messages))
 
         const grants = policyStatus(sessionID || undefined).grants as Array<{ app: string }>
         const app = grants.at(-1)?.app

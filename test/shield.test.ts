@@ -80,7 +80,8 @@ test("task scope: verbs pick the kind; targets come only from the explicit list"
   assert.deepEqual(shield.taskScope('Summarize my "Groceries" note', ["Groceries"]), { kind: "read", targets: ["groceries"] })
   assert.deepEqual(shield.taskScope("Open my shopping note and add milk", ["shopping"]), { kind: "open", targets: ["shopping"] })
   assert.deepEqual(shield.taskScope("Read the note named Trip plan and tell me the dates", ["Trip plan"]).targets, ["trip plan"])
-  assert.deepEqual(shield.taskScope('Summarize my "Groceries" note'), { kind: "read", targets: [] }, "no target is guessed from words")
+assert.deepEqual(shield.taskScope('Summarize my "Groceries" note'), { kind: "read", targets: ["groceries"] }, "the name the user quoted is taken from their own words")
+  assert.deepEqual(shield.taskScope("Summarize my notes"), { kind: "read", targets: [] }, "no item named, none allowed")
   assert.equal(shield.taskScope("handle my notes").kind, "none")
   assert.equal(shield.taskScope(undefined).kind, "none")
 })
@@ -124,9 +125,10 @@ test("skeleton: controls keep their names; people's text becomes [text]; unknown
   assert.ok(!all.includes(KEY) && !all.includes(PRIVATE))
 })
 
-test("skeleton: a row label that names the task's target stays visible", () => {
-  const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "dentist" note', ["dentist"]))
-  assert.equal(view.find((node) => node.ref === "b")?.value, "milk, eggs, dentist at 5")
+test("skeleton: a matching note title is visible, but the preview stays hidden", () => {
+  const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "Groceries" note about the dentist'))
+  assert.equal(view.find((node) => node.ref === "a")?.value, "Groceries")
+  assert.equal(view.find((node) => node.ref === "b")?.value, shield.HIDDEN)
 })
 
 test("reads: only when the task asks to read or names the item, and only on that item once it is open", () => {

@@ -96,11 +96,15 @@ test("Esc ends the session, restores hidden apps, and blocks input until re-appr
     assert.notEqual(again.isError, true, body(again))
     assert.equal(calls().filter((call) => call.method === "resume").length, 2)
 
-    // 6. Releasing the session (not Esc) also restores hidden apps.
-    policy.revokeSession("s1")
+    // 6. Task completion restores hidden apps and blocks input, but keeps app approval.
+    policy.revokeSession("s1", { keepGrants: true })
     await wait(2000)
     assert.equal(calls().filter((call) => call.method === "unhide_apps").length, 2)
     assert.ok(coreAudit().some((line) => line.kind === "session_end" && line.reason === "session_released"))
+    assert.deepEqual(policy.checkAccess({ sessionID: "s1", apps: ["TextEdit"] }).missing, [])
+    const afterRelease = await client.callTool({ name: "computer_type", arguments: { text: "after release" } })
+    assert.equal(afterRelease.isError, true)
+    assert.match(body(afterRelease), /No active computer-use session/)
   } finally {
     await client.close()
   }

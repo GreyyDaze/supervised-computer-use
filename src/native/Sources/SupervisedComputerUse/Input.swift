@@ -17,6 +17,11 @@ private let keyCodes: [String: CGKeyCode] = [
     "ctrl": 59, "control": 59, "alt": 58, "option": 58,
 ]
 
+private let keyModifiers: [String: CGEventFlags] = [
+    "cmd": .maskCommand, "command": .maskCommand, "shift": .maskShift,
+    "ctrl": .maskControl, "control": .maskControl, "alt": .maskAlternate, "option": .maskAlternate,
+]
+
 /// Posting to a PID targets that process instead of the global HID tap, so
 /// the user's real cursor and focus are not hijacked. Nil = normal input.
 private func postEvent(_ event: CGEvent?, targetPID: pid_t?) {
@@ -32,12 +37,14 @@ private func post(
     _ type: CGEventType,
     _ point: CGPoint,
     _ button: CGMouseButton,
+    clickState: Int = 1,
     targetPID: pid_t?
 ) {
-    postEvent(
-        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button),
-        targetPID: targetPID,
-    )
+    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+    // The click number within a double or triple click. Without it every click is a single click:
+    // Finder then reads a second click on a selected file's name as "rename", not "open".
+    event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+    postEvent(event, targetPID: targetPID)
 }
 
 func click(
@@ -74,9 +81,9 @@ func click(
     default:
         cgButton = .left; down = .leftMouseDown; up = .leftMouseUp
     }
-    for _ in 0..<max(1, min(count, 3)) {
-        post(down, point, cgButton, targetPID: targetPID)
-        post(up, point, cgButton, targetPID: targetPID)
+    for clickState in 1...max(1, min(count, 3)) {
+        post(down, point, cgButton, clickState: clickState, targetPID: targetPID)
+        post(up, point, cgButton, clickState: clickState, targetPID: targetPID)
         usleep(40_000)
     }
 }
@@ -110,23 +117,26 @@ func typeText(_ text: String, targetPID: pid_t? = nil) {
 
 func pressKey(_ combo: String, targetPID: pid_t? = nil) throws {
     let parts = combo.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces).lowercased() }
-    guard !parts.isEmpty else { throw CUError.badRequest("Empty key combination.") }
-    var codes: [CGKeyCode] = []
-    for part in parts {
-        guard let code = keyCodes[part] else {
-            throw CUError.badRequest("Unknown key '\(part)'. Use cmd, shift, return, escape, or a-z.")
+    guard let key = parts.last else { throw CUError.badRequest("Empty key combination.") }
+    guard let code = keyCodes[key] else {
+        throw CUError.badRequest("Unknown key '\(key)'. Use cmd, shift, return, escape, or a-z.")
+    }
+    var flags: CGEventFlags = []
+    for modifier in parts.dropLast() {
+        guard let flag = keyModifiers[modifier] else {
+            throw CUError.badRequest("Unknown modifier '\(modifier)'. Use cmd, shift, ctrl or option.")
         }
-        codes.append(code)
+        flags.insert(flag)
     }
-    for code in codes.dropLast() {
-        postEvent(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true), targetPID: targetPID)
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else {
+        throw CUError.failed("Could not create keyboard events.")
     }
-    guard let main = codes.last else { return }
-    postEvent(CGEvent(keyboardEventSource: nil, virtualKey: main, keyDown: true), targetPID: targetPID)
-    postEvent(CGEvent(keyboardEventSource: nil, virtualKey: main, keyDown: false), targetPID: targetPID)
-    for code in codes.dropLast().reversed() {
-        postEvent(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false), targetPID: targetPID)
-    }
+    // PID-targeted events do not share the global keyboard's modifier state.
+    down.flags = flags
+    up.flags = flags
+    postEvent(down, targetPID: targetPID)
+    postEvent(up, targetPID: targetPID)
 }
 
 func scroll(delta: Int32, targetPID: pid_t? = nil) {

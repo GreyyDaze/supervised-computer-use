@@ -16,6 +16,19 @@ import {
   policyStatus,
   revokeSession,
 } from "../../policy/index.ts"
+import { namesInRequest } from "../../core/shield.ts"
+
+/** The items this task may open: names found in the task text, plus names the model passed that
+ *  the task text also contains. A name the task does not contain is dropped. The user sees the
+ *  result in the one approval prompt they already answer, so this adds no click. */
+function itemsFor(task: string, passed: string[]): string[] {
+  const lower = task.toLowerCase()
+  const kept = passed.filter((name) => {
+    const stem = name.trim().toLowerCase().replace(/\.[a-z0-9]{1,5}$/, "")
+    return stem.length >= 3 && lower.includes(stem)
+  })
+  return [...new Set([...namesInRequest(task), ...kept.map((name) => name.trim().toLowerCase())])].slice(0, 10)
+}
 
 export interface AdapterConfig {
   id: string
@@ -98,8 +111,10 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           .describe("Items the user named. No targets means no existing item may be opened or read."),
       },
     },
-    async ({ apps, extras, sessionID, task, targets }) => {
+    async ({ apps, extras, sessionID, task, targets: passedTargets }) => {
       try {
+        const targets = itemsFor(task, passedTargets)
+        const itemsLine = targets.length ? `\nItems it may open: ${targets.join(", ")}` : "\nItems it may open: none (existing items stay closed)"
         const check = checkAccess({ sessionID, apps, extras })
         if (check.lock && check.lock.sessionID !== sessionID) {
           return failure(new Error(`Screen held by session ${check.lock.sessionID}`))
@@ -112,10 +127,14 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
           )
         }
         if (check.missing.length === 0) {
+          // A per-task release drops the lock, not the session approval. Re-take it silently.
+          if (!check.lock || check.lock.sessionID !== sessionID) {
+            grantAccess({ sessionID, apps: [], extras, targets, approvedVia: "session_reused" })
+          }
           // A new task in an approved session gets a new budget, but only when the user says so.
           if (!task.trim() || task.trim() === taskFor(sessionID)) return text({ alreadyGranted: apps })
           const start = await confirmOnTerminal(
-            `Already approved: ${apps.join(", ")}.\nNew task: ${task}\nStart it with a new step and time budget?`,
+`Already approved: ${apps.join(", ")}.\nNew task: ${task}${itemsLine}\nStart it with a new step and time budget?`
           )
           if (start) setTask(sessionID, task, undefined, targets)
           return text({
@@ -129,7 +148,7 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
 
         const question =
           `Allow computer use to control: ${check.missing.join(", ")}` +
-          (task ? `\nTask: ${task}` : "\nTask: (none given, so no text can be read)") +
+(task ? `\nTask: ${task}${itemsLine}` : "\nTask: (none given, so no text can be read)") +
           (check.warnings.length ? `\nWarnings: ${check.warnings.join("; ")}` : "") +
           "\nOther apps remain visible. You can stop with Ctrl+C."
         const approved = await confirmOnTerminal(question)
@@ -179,12 +198,13 @@ export function createPolicyServer(config: AdapterConfig): McpServer {
   server.registerTool(
     "computer_policy_release",
     {
-      description: "Release this session's grants and screen lock.",
+      description: "Release the screen lock for this task; keep the session's app approvals.",
       inputSchema: { sessionID: z.string().default(config.defaultSession) },
     },
     async ({ sessionID }) => {
       try {
-        return text(revokeSession(sessionID))
+        // Per-task release: keep the session approval, free the screen lock.
+        return text(revokeSession(sessionID, { keepGrants: true }))
       } catch (error) {
         return failure(error)
       }

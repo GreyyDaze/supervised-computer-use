@@ -14,7 +14,10 @@ import {
 } from "./permissions.ts"
 
 export type { ControlLevel, Grant } from "./permissions.ts"
-export { setTask, setTargets, startNewBudget, taskFor, taskStartedAt, targetsFor } from "./task.ts"
+export {
+  clarifyTaskItem, expectItemClarification, markTaskReleased, setTask, setTargets,
+  startNewBudget, taskFor, taskStartedAt, taskStateFor,
+} from "./task.ts"
 export type { LockRecord } from "./lock.ts"
 
 export interface AccessRequest {
@@ -73,7 +76,7 @@ export function grantAccess(request: AccessRequest, owner: LockOwner = {}) {
   const extras = request.extras ?? []
   const { missing, warnings } = checkApps(request.apps, loadGrants(), request.sessionID)
   const approvedVia = request.approvedVia ?? "unspecified"
-  if (request.task) setTask(request.sessionID, request.task, undefined, request.targets ?? [])
+  if (request.task) setTask(request.sessionID, request.task, undefined, request.targets)
   else if (request.targets) setTargets(request.sessionID, request.targets)
   const grants = makeGrants(missing, extras, request.sessionID, undefined, approvedVia)
   addGrants(grants)
@@ -102,10 +105,17 @@ export function activeSessionGrants(): { sessionID?: string; acquiredAt?: string
   }
 }
 
-export function revokeSession(sessionID: string) {
-  saveGrants(withoutSession(loadGrants(), sessionID))
+/** Release the screen lock. By default the session's grants are cleared too (Esc, /computer-use
+ *  off, session end). A per-task release keeps them: the human approved the app for the whole
+ *  session, so the next task can silently re-take the lock without another prompt. */
+export function revokeSession(sessionID: string, options: { keepGrants?: boolean } = {}) {
+  if (!options.keepGrants) saveGrants(withoutSession(loadGrants(), sessionID))
   lock.release(sessionID)
-  appendAudit({ kind: "release", sessionID, detail: {} })
+  appendAudit({
+    kind: "release",
+    sessionID,
+    detail: options.keepGrants ? { reason: "task_release", grantsKept: true } : {},
+  })
   return { released: true }
 }
 

@@ -84,7 +84,13 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         return ["title": axWindowTitle(pid) ?? NSNull()]
 
     case "focused_element":
-        return focusedElementInfo()
+        return focusedElementInfo(pid: intParam(params, "pid").flatMap({ pid_t(exactly: $0) }))
+
+    case "selected_items":
+        guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
+            throw CUError.badRequest("selected_items requires `pid`.")
+        }
+        return try selectedItems(pid: pid, store: axStore, stateID: stringParam(params, "stateId"), ref: stringParam(params, "ref"))
 
     case "menu_info":
         guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
@@ -322,7 +328,16 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let combo = stringParam(params, "key") else {
             throw CUError.badRequest("press_key requires a `key` string, e.g. cmd+s.")
         }
-        try pressKey(combo, targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }))
+        let targetPID = intParam(params, "targetPID").flatMap { pid_t(exactly: $0) }
+        if let expected = params["expectedItem"] {
+            guard let item = expected as? [String: Any], let targetPID,
+                  let stateId = stringParam(item, "stateId"), let ref = stringParam(item, "ref") else {
+                throw CUError.badRequest("Checking the selected item requires its stateId, ref and the target PID.")
+            }
+            try verifySelectedItem(pid: targetPID, store: axStore, stateID: stateId, ref: ref)
+            try StopMonitor.shared.ensureNotStopped()
+        }
+        try pressKey(combo, targetPID: targetPID)
         return ["ok": true, "key": combo]
 
     case "scroll":

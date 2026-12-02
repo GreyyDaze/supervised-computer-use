@@ -6,6 +6,9 @@ enum CUError: Error {
     case permission(String)
     case notFound(String)
     case failed(String)
+    case selectionChanged(String)
+    case selectionAmbiguous(String)
+    case selectionUnverified(String)
 
     var code: String {
         switch self {
@@ -13,12 +16,16 @@ enum CUError: Error {
         case .permission: return "permission_missing"
         case .notFound: return "not_found"
         case .failed: return "failed"
+        case .selectionChanged: return "selection_changed"
+        case .selectionAmbiguous: return "selection_ambiguous"
+        case .selectionUnverified: return "selection_unverified"
         }
     }
 
     var message: String {
         switch self {
-        case .badRequest(let m), .permission(let m), .notFound(let m), .failed(let m): return m
+        case .badRequest(let m), .permission(let m), .notFound(let m), .failed(let m),
+             .selectionChanged(let m), .selectionAmbiguous(let m), .selectionUnverified(let m): return m
         }
     }
 }

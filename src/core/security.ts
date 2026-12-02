@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { activeSessionGrants, taskFor, taskStartedAt, targetsFor } from "../policy/index.ts"
+import { activeSessionGrants, taskStateFor } from "../policy/index.ts"
 import { maskSecrets } from "./shield.ts"
 import { POLICY_DATA_DIR } from "../policy/paths.ts"
 import { PERMISSION_WORDS } from "./gate.ts"
@@ -9,6 +9,8 @@ import {
   BROWSER_HANDOFF_HINT,
   deniedAppReason,
   isBrowserApp,
+  levelForApp,
+  strictest,
   type ControlLevel,
 } from "../policy/permissions.ts"
 
@@ -96,8 +98,11 @@ export interface Policy {
   task?: string
   /** When that task began. A new value starts a new step and time budget. */
   taskAt?: string
-  /** Items the task explicitly named. Never inferred from the task sentence. */
+  taskTurn?: string
+  taskReleased?: boolean
+  /** Additional item names checked against the user's request. */
   targets?: string[]
+  clarifiedTargets?: string[]
 }
 
 /** Reads the shared policy store. Only the session holding a live lock counts;
@@ -118,22 +123,18 @@ export function loadPolicy(): Policy {
   } catch {
     grants = []
   }
-  let task: string | undefined
-  let taskAt: string | undefined
-  try {
-    task = taskFor(sessionID)
-    taskAt = taskStartedAt(sessionID)
-  } catch {
-    task = undefined
-  }
+  const task = taskStateFor(sessionID)
   return {
     dryRun: process.env.COMPUTER_USE_DRY_RUN === "1",
     sessionID,
     lockAcquiredAt,
     grants,
-    task,
-    taskAt,
-    targets: targetsFor(sessionID),
+    task: task?.task,
+    taskAt: task?.at,
+    taskTurn: task?.turn,
+    taskReleased: task?.released,
+    targets: task?.targets,
+    clarifiedTargets: task?.clarifiedTargets,
   }
 }
 
@@ -280,7 +281,10 @@ export function decide(
       )
     }
     if (APP_METHODS.has(method)) continue
-    if (grant.level === "view") {
+    // The table applies to the app actually reached, not only to the name the agent asked for:
+    // a grant for "Code" or a bundle id cannot lift VS Code above click-only.
+    const level = strictest(grant.level, levelForApp(target))
+    if (level === "view") {
       const browser = isBrowserApp(target.name) || (!!target.bundleId && isBrowserApp(target.bundleId))
       return deny(
         "view_only",
@@ -289,7 +293,7 @@ export function decide(
           : `"${target.name}" is approved view-only. Input is not allowed.`,
       )
     }
-    if (grant.level === "click" && !allowedAtClickLevel(method, params)) {
+    if (level === "click" && !allowedAtClickLevel(method, params)) {
       return deny(
         "click_only",
         `"${target.name}" is approved click-only: left click, scroll, and AX press only.`,
