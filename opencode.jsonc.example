@@ -4,14 +4,18 @@
   // Requires OpenCode 2.4.2+. Load the plugin by discovery, not from this file:
   //   .opencode/plugins/computer-use/index.ts
   //   export { default } from "/absolute/path/to/supervised-computer-use/src/plugin/index.ts"
+  //   .opencode/plugins/computer-use/tui.ts
+  //   export { default } from "/absolute/path/to/supervised-computer-use/src/tui/index.tsx"
   // The plugin registers the from-scratch MCP server (src/core/index.ts), which
-  // drives the Swift helper in src/native/. It stays disconnected until
-  // `/computer-use on`.
+  // drives the Swift helper in src/native/. It connects when the user runs
+  // `/computer-use on` or submits a task with `/computer-use <task>`.
 
-  // Baseline safety gate. The plugin flips this to "allow" only for the
-  // session that completed computer_ctl_request_access, and back to
-  // "deny" on release.
+  // Baseline safety gate. The plugin flips computer_core_* to "allow" only for the
+  // session that completed computer_ctl_request_access, and back to "deny" on release.
+  // computer_use = ask makes that first approval show a dialog; the plugin does not
+  // save the approval as a project-wide rule, so a new session asks again.
   "permissions": [
-    { "action": "computer_core_*", "resource": "*", "effect": "deny" }
+    { "action": "computer_core_*", "resource": "*", "effect": "deny" },
+    { "action": "computer_use", "resource": "*", "effect": "ask" }
   ]
 }

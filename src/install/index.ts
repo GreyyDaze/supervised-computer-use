@@ -1,14 +1,15 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
+import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { PACKAGE_ROOT, runnable } from "../paths.ts"
 
 /**
  * One installer for every agent: `supervised-computer-use install <opencode|freepi|freebuff>`.
  *
- * It only adds its own entries. It never deletes or resets the user's files: a config file it
- * cannot read safely (broken JSON, or JSONC with comments) is left alone, and the exact lines to
- * add are printed instead.
+ * It only adds its own entries and preserves JSONC comments. A config file it cannot read safely
+ * is left alone, and the exact lines to add are printed instead.
  */
 
 export const TARGETS = ["opencode", "freepi", "freebuff"] as const
@@ -43,7 +44,8 @@ export interface InstallResult {
   next: string[]
 }
 
-const PERMISSION_RULE = { action: "computer_core_*", resource: "*", effect: "deny" }
+const COMPUTER_TOOL_BLOCK = { action: "computer_core_*", resource: "*", effect: "deny" } as const
+const APP_APPROVAL_RULE = { action: "computer_use", resource: "*", effect: "ask" } as const
 const AGENTS_START = "<!-- computer-use:start -->"
 const AGENTS_END = "<!-- computer-use:end -->"
 
@@ -72,36 +74,6 @@ const AGENTS_BLOCK = `${AGENTS_START}
 - No unattended operation.
 - If the approval tool reports no terminal channel, ask the user to run \`npx supervised-computer-use approve --session freebuff --apps <App>\` in their terminal, then retry.
 ${AGENTS_END}`
-
-/** Removes // and /* *\/ comments outside strings, so JSONC can be parsed. */
-export function stripJsonComments(text: string): string {
-  let out = ""
-  let inString = false
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]
-    if (inString) {
-      out += char
-      if (char === "\\") out += text[++i] ?? ""
-      else if (char === '"') inString = false
-    } else if (char === '"') {
-      inString = true
-      out += char
-    } else if (char === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++
-      out += "\n"
-    } else if (char === "/" && text[i + 1] === "*") {
-      i += 2
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++
-      i++
-    } else out += char
-  }
-  return out
-}
-
-function parseLoose(text: string): unknown {
-  // Also allow trailing commas, which JSONC permits.
-  return JSON.parse(stripJsonComments(text).replace(/,(\s*[}\]])/g, "$1"))
-}
 
 function writeIfChanged(file: string, content: string, result: InstallResult): void {
   if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === content) {
@@ -150,45 +122,100 @@ function serverEntries(packageRoot: string, runtime: string, adapter: "freepi" |
   }
 }
 
+function installOpencodeLoader(file: string, entry: string, ownLoader: RegExp, result: InstallResult): boolean {
+  const pluginLine = `// Added by supervised-computer-use install.\nexport { default } from ${JSON.stringify(entry)}\n`
+  const loader = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined
+  const reexport = loader?.match(/^export \{ default \} from "([^"]+)"$/m)
+  if (reexport && path.resolve(path.dirname(file), reexport[1]) === entry) {
+    result.unchanged.push(file)
+  } else if (loader !== undefined && !ownLoader.test(loader)) {
+    result.manual.push(`${file} already exists and is not ours, so it was left as it is. Its content should be:\n${pluginLine}`)
+    return false
+  } else {
+    writeIfChanged(file, pluginLine, result)
+  }
+  return true
+}
+
 function installOpencode(options: Required<Pick<InstallOptions, "projectDir" | "packageRoot">>, result: InstallResult) {
   const { projectDir, packageRoot } = options
-  // 1. The plugin, loaded by discovery.
-  const pluginFile = path.join(projectDir, ".opencode", "plugins", "computer-use", "index.ts")
-  const pluginLine = `// Added by supervised-computer-use install.\nexport { default } from ${JSON.stringify(runnable("plugin/index", packageRoot))}\n`
-  if (fs.existsSync(pluginFile) && !/supervised-computer-use|plugin\/index\.(ts|js)/.test(fs.readFileSync(pluginFile, "utf8"))) {
-    result.manual.push(`${pluginFile} already exists and is not ours, so it was left as it is. Its content should be:\n${pluginLine}`)
-  } else writeIfChanged(pluginFile, pluginLine, result)
+  // 1. The server and terminal parts of the plugin, loaded by discovery.
+  const pluginDir = path.join(projectDir, ".opencode", "plugins", "computer-use")
+  const serverInstalled = installOpencodeLoader(
+    path.join(pluginDir, "index.ts"),
+    runnable("plugin/index", packageRoot),
+    /supervised-computer-use|plugin\/index\.(ts|js)/,
+    result,
+  )
+  if (serverInstalled) {
+    const tuiFiles = ["tui.ts", "tui.tsx", "tui.js"].map((name) => path.join(pluginDir, name))
+    const tuiFile = tuiFiles.find((file) => fs.existsSync(file)) ?? tuiFiles[0]
+    installOpencodeLoader(
+      tuiFile,
+      path.join(packageRoot, "src", "tui", "index.tsx"),
+      /Added by supervised-computer-use install\./,
+      result,
+    )
+  }
 
-  // 2. The deny rule that keeps the tools off until /computer-use on.
-  const candidates = ["opencode.jsonc", "opencode.json"].map((name) => path.join(projectDir, name))
-  const configFile = candidates.find((file) => fs.existsSync(file))
-  const ruleText = JSON.stringify(PERMISSION_RULE)
-  if (!configFile) {
+  // Keep the raw computer tools blocked where the plugin is installed.
+  const projectConfigs = [".opencode/opencode.jsonc", ".opencode/opencode.json", "opencode.jsonc", "opencode.json"]
+    .map((name) => path.join(projectDir, name))
+  const projectConfig = projectConfigs.find((file) => fs.existsSync(file)) ?? path.join(projectDir, "opencode.jsonc")
+  installOpencodePermission(projectConfig, COMPUTER_TOOL_BLOCK, result)
+
+  const globalDir = path.resolve(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode")
+  const globalJson = path.join(globalDir, "opencode.json")
+  // The JSON file loads first when both exist, so the JSONC file can still override this default.
+  const globalConfig = fs.existsSync(globalJson) ? globalJson : path.join(globalDir, "opencode.jsonc")
+  installOpencodePermission(globalConfig, APP_APPROVAL_RULE, result)
+}
+
+function installOpencodePermission(
+  configFile: string,
+  rule: typeof COMPUTER_TOOL_BLOCK | typeof APP_APPROVAL_RULE,
+  result: InstallResult,
+): void {
+  if (!fs.existsSync(configFile)) {
     const fresh = {
       $schema: "https://opencode.ai/config.json",
-      permissions: [PERMISSION_RULE],
+      permissions: [rule],
     }
-    writeIfChanged(candidates[0], `${JSON.stringify(fresh, null, 2)}\n`, result)
+    writeIfChanged(configFile, `${JSON.stringify(fresh, null, 2)}\n`, result)
     return
   }
   const raw = fs.readFileSync(configFile, "utf8")
-  if (raw.includes("computer_core_*")) {
+  const errors: ParseError[] = []
+  const config = parse(raw, errors, { allowTrailingComma: true }) as Json | undefined
+  if (
+    errors.length || !config || typeof config !== "object" || Array.isArray(config) ||
+    (config.permissions !== undefined && !Array.isArray(config.permissions))
+  ) {
+    result.manual.push(
+      `${configFile} could not be updated safely. Add this rule to its "permissions" list:\n  ${JSON.stringify(rule)}`,
+    )
+    return
+  }
+
+  const permissions = config.permissions as Array<{ action?: string; resource?: string } | null> | undefined
+  if (permissions?.some((existing) => existing?.action === rule.action && existing.resource === rule.resource)) {
     result.unchanged.push(configFile)
     return
   }
-  let config: Json | undefined
-  try {
-    const parsed = parseLoose(raw)
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Json
-  } catch {}
-  const hasComments = stripJsonComments(raw) !== raw
-  if (!config || hasComments || (config.permissions !== undefined && !Array.isArray(config.permissions))) {
-    // Rewriting would lose the user's comments or layout: ask them to add one line.
-    result.manual.push(`Add this rule to the "permissions" list in ${configFile}:\n  ${ruleText}`)
-    return
+  const indent = raw.match(/^([ \t]+)"/m)?.[1] ?? "  "
+  const editOptions = {
+    isArrayInsertion: true,
+    formattingOptions: {
+      insertSpaces: !indent.includes("\t"),
+      tabSize: indent.length,
+      eol: raw.includes("\r\n") ? "\r\n" : "\n",
+    },
   }
-  config.permissions = [...((config.permissions as unknown[]) ?? []), PERMISSION_RULE]
-  writeIfChanged(configFile, `${JSON.stringify(config, null, 2)}\n`, result)
+  // The app prompt is a default. Insert it before the user's rules, so their denials still win.
+  const edits = permissions
+    ? modify(raw, ["permissions", rule.effect === "ask" ? 0 : -1], rule, editOptions)
+    : modify(raw, ["permissions"], [rule], editOptions)
+  writeIfChanged(configFile, applyEdits(raw, edits), result)
 }
 
 function installFreepi(options: Required<Pick<InstallOptions, "projectDir" | "packageRoot" | "runtime">>, result: InstallResult) {
@@ -247,7 +274,7 @@ export function buildNativeHelper(packageRoot: string): string | undefined {
 
 const NEXT: Record<Target, string[]> = {
   opencode: [
-    "If OpenCode is running, restart it so it loads the plugin: run `opencode service restart`, then start `opencode` again.",
+    "If OpenCode is already open in this folder, run `/reload` to load the updated configuration.",
     "In OpenCode, type `/computer-use on`. It walks you through the two macOS permissions.",
   ],
   freepi: [
@@ -307,9 +334,12 @@ export function install(options: InstallOptions): InstallResult {
 /** Plain-English report for the terminal. */
 export function report(target: Target, projectDir: string, result: InstallResult): string {
   const lines = [`Set up supervised computer use for ${target} in ${projectDir}`]
-  const rel = (file: string) => path.relative(projectDir, file) || file
-  for (const file of result.written) lines.push(`  added   ${rel(file)}`)
-  for (const file of result.unchanged) lines.push(`  ok      ${rel(file)} (already set up)`)
+  const displayPath = (file: string) => {
+    const relative = path.relative(projectDir, file)
+    return relative.startsWith(`..${path.sep}`) ? file : relative || file
+  }
+  for (const file of result.written) lines.push(`  added   ${displayPath(file)}`)
+  for (const file of result.unchanged) lines.push(`  ok      ${displayPath(file)} (already set up)`)
   for (const note of result.notes) lines.push(`  note    ${note}`)
   if (result.manual.length) {
     lines.push("", "Please do this by hand:")

@@ -9,13 +9,13 @@
     "supervised-computer-use": "./dist/cli.js"
   },
   "exports": {
-    ".": "./dist/plugin/index.js"
+    ".": "./dist/plugin/index.js",
+    "./tui": "./src/tui/index.tsx"
   },
   "files": [
     "dist",
     "src",
     "!src/native/.build",
-    "!src/tui",
     "!src/adapters/*/install.mjs",
     "!src/providers/README.md",
     "docs/safety.md",
@@ -37,14 +37,25 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "jsonc-parser": "^3.3.1",
     "zod": "^4.0.0"
   },
   "peerDependencies": {
-    "@opencode/plugin": "^2.4.2"
+    "@opencode/plugin": "^2.4.2",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": { "optional": true },
+    "@opentui/solid": { "optional": true },
+    "solid-js": { "optional": true }
   },
   "devDependencies": {
     "@opencode/plugin": "2.4.2",
+    "@opentui/solid": "0.9.9",
     "@types/node": "^24.0.0",
+    "solid-js": "1.9.17",
     "typescript": "^5.7.0"
   },
   "engines": {

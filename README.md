@@ -25,7 +25,7 @@ cd /path/to/your/project
 supervised-computer-use install opencode    # or: freepi, freebuff
 ```
 
-The installer builds the macOS helper if needed, adds only its own entries to your agent's config, and prints what to do next. It never overwrites your settings: if a config file has comments or can't be read, it leaves it alone and prints the exact line to add. Running it twice changes nothing.
+The installer builds the macOS helper if needed, adds only its own config entries, and prints what to do next. For OpenCode, it adds the app approval rule to `~/.config/opencode/opencode.json(c)` (or `$XDG_CONFIG_HOME/opencode`) and sets up the plugin and tool block in your project. It preserves comments in OpenCode JSONC files and prints the exact rule to add if it can't update a config safely. Running it twice changes nothing.
 
 Check your setup any time:
 
@@ -142,7 +142,7 @@ Set these in the environment your agent starts the server with.
 npm uninstall -g supervised-computer-use
 ```
 
-Then remove what `install` added to your project (`.opencode/plugins/computer-use/` and the `computer_core_*` rule in `opencode.json` or `opencode.jsonc`; or `computer_core` / `computer_policy` in `.pi/mcp.json` or `.agents/mcp.json`, and the marked section in `AGENTS.md`). Delete the three folders above. Finally, remove "Supervised Computer Use" from **Accessibility** and **Screen Recording** in System Settings.
+Then remove what `install` added to your project (`.opencode/plugins/computer-use/` and the `computer_core_*` rule in `opencode.json` or `opencode.jsonc`; or `computer_core` / `computer_policy` in `.pi/mcp.json` or `.agents/mcp.json`, and the marked section in `AGENTS.md`). If you're removing computer use from OpenCode entirely, also remove the `computer_use` rule the installer added to your global OpenCode config. Delete the three folders above. Finally, remove "Supervised Computer Use" from **Accessibility** and **Screen Recording** in System Settings.
 
 ## Limits
 

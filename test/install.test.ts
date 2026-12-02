@@ -1,68 +1,138 @@
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
+import { parse } from "jsonc-parser"
 import {
   PACKAGE_ROOT,
   install,
   parseInstallArgs,
-  stripJsonComments,
   withAgentsBlock,
 } from "../src/install/index.ts"
 
 function tempProject(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "scu-install-"))
 }
+
+function tempOpencodeProject(t: TestContext) {
+  const root = tempProject()
+  const dir = path.join(root, "project")
+  fs.mkdirSync(dir)
+  const previous = process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME = path.join(root, "config")
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = previous
+  })
+  return { dir, globalDir: path.join(root, "config", "opencode") }
+}
+
 const read = (dir: string, file: string) => fs.readFileSync(path.join(dir, file), "utf8")
 const base = { skipBuild: true, runtime: "/usr/local/bin/node" }
+const toolBlock = { action: "computer_core_*", resource: "*", effect: "deny" }
+const appApproval = { action: "computer_use", resource: "*", effect: "ask" }
 
-test("opencode: adds the plugin loader and a new config with the deny rule", () => {
-  const dir = tempProject()
+test("opencode: installs the global approval rule and the project loader and tool block", (t) => {
+  const { dir, globalDir } = tempOpencodeProject(t)
   const result = install({ ...base, target: "opencode", projectDir: dir })
   assert.match(read(dir, ".opencode/plugins/computer-use/index.ts"), /export \{ default \} from ".*src\/plugin\/index\.ts"/, "a clone uses the .ts source")
-  const config = JSON.parse(read(dir, "opencode.jsonc"))
-  assert.deepEqual(config.permissions, [{ action: "computer_core_*", resource: "*", effect: "deny" }])
+  assert.match(read(dir, ".opencode/plugins/computer-use/tui.ts"), /export \{ default \} from ".*src\/tui\/index\.tsx"/)
+  assert.deepEqual(JSON.parse(read(dir, "opencode.jsonc")).permissions, [toolBlock])
+  assert.deepEqual(JSON.parse(read(globalDir, "opencode.jsonc")).permissions, [appApproval])
   assert.equal(result.manual.length, 0)
   assert.match(result.next.join(" "), /\/computer-use on/)
 })
 
-test("opencode: running twice changes nothing", () => {
-  const dir = tempProject()
+test("opencode: running twice changes nothing", (t) => {
+  const { dir } = tempOpencodeProject(t)
   install({ ...base, target: "opencode", projectDir: dir })
   const second = install({ ...base, target: "opencode", projectDir: dir })
   assert.deepEqual(second.written, [])
-  assert.equal(second.unchanged.length, 2)
+  assert.equal(second.unchanged.length, 4)
 })
 
-test("opencode: plain JSON config keeps the user's settings and gains the rule", () => {
-  const dir = tempProject()
-  fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ model: "x/y", permissions: [{ action: "bash", effect: "ask" }] }))
+test("opencode: an existing global JSON config keeps its settings and gains the approval rule", (t) => {
+  const { dir, globalDir } = tempOpencodeProject(t)
+  fs.mkdirSync(globalDir, { recursive: true })
+  const configFile = path.join(globalDir, "opencode.json")
+  const shellRule = { action: "shell", resource: "*", effect: "ask" }
+  const original = { model: "x/y", permissions: [shellRule] }
+  fs.writeFileSync(configFile, JSON.stringify(original))
   install({ ...base, target: "opencode", projectDir: dir })
-  const config = JSON.parse(read(dir, "opencode.json"))
-  assert.equal(config.model, "x/y")
-  assert.equal(config.permissions.length, 2)
-  assert.ok(!fs.existsSync(path.join(dir, "opencode.jsonc")), "no second config file")
+  assert.deepEqual(JSON.parse(read(globalDir, "opencode.json")), { ...original, permissions: [appApproval, shellRule] })
+  assert.ok(!fs.existsSync(path.join(globalDir, "opencode.jsonc")), "no second global config file")
 })
 
-test("opencode: a config with comments is never rewritten; the user gets the exact line", () => {
-  const dir = tempProject()
-  const original = '{\n  // my notes\n  "$schema": "https://opencode.ai/config.json"\n}\n'
+test("opencode: updates global and project JSONC while preserving comments and denials", (t) => {
+  const { dir, globalDir } = tempOpencodeProject(t)
+  fs.mkdirSync(globalDir, { recursive: true })
+  const global = `{
+  "permissions": [
+    // Keep this app blocked.
+    { "action": "computer_use", "resource": "Notes", "effect": "deny" },
+  ],
+}\n`
+  const original = `{
+  // Keep this URL.
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    // Block non-GUI tools during testing.
+    { "action": "shell", "resource": "*", "effect": "deny" },
+  ],
+}\n`
+  fs.writeFileSync(path.join(globalDir, "opencode.jsonc"), global)
   fs.writeFileSync(path.join(dir, "opencode.jsonc"), original)
   const result = install({ ...base, target: "opencode", projectDir: dir })
-  assert.equal(read(dir, "opencode.jsonc"), original)
-  assert.match(result.manual[0], /computer_core_\*/)
+  const updatedGlobal = read(globalDir, "opencode.jsonc")
+  assert.deepEqual(parse(updatedGlobal, [], { allowTrailingComma: true }).permissions, [
+    appApproval,
+    { action: "computer_use", resource: "Notes", effect: "deny" },
+  ])
+  assert.match(updatedGlobal, /\/\/ Keep this app blocked\./)
+  const updated = read(dir, "opencode.jsonc")
+  const config = parse(updated, [], { allowTrailingComma: true })
+  assert.equal(config.$schema, "https://opencode.ai/config.json")
+  assert.deepEqual(config.permissions, [
+    { action: "shell", resource: "*", effect: "deny" },
+    toolBlock,
+  ])
+  assert.match(updated, /\/\/ Keep this URL\./)
+  assert.match(updated, /\/\/ Block non-GUI tools during testing\./)
+  assert.equal(result.manual.length, 0)
+  assert.deepEqual(install({ ...base, target: "opencode", projectDir: dir }).written, [])
 })
 
-test("opencode: someone else's plugin file is left alone", () => {
-  const dir = tempProject()
+test("opencode: a project with the tool block only needs the global approval rule", (t) => {
+  const { dir, globalDir } = tempOpencodeProject(t)
+  const original = JSON.stringify({ permissions: [toolBlock] })
+  fs.writeFileSync(path.join(dir, "opencode.json"), original)
+  const result = install({ ...base, target: "opencode", projectDir: dir })
+  assert.equal(read(dir, "opencode.json"), original)
+  assert.deepEqual(JSON.parse(read(globalDir, "opencode.jsonc")).permissions, [appApproval])
+  assert.equal(result.manual.length, 0)
+})
+
+test("opencode: someone else's plugin file is left alone", (t) => {
+  const { dir } = tempOpencodeProject(t)
   const file = path.join(dir, ".opencode/plugins/computer-use/index.ts")
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, "export default {}\n")
   const result = install({ ...base, target: "opencode", projectDir: dir })
   assert.equal(fs.readFileSync(file, "utf8"), "export default {}\n")
   assert.equal(result.manual.length, 1)
+})
+
+test("opencode: preserves an existing custom terminal plugin", (t) => {
+  const { dir } = tempOpencodeProject(t)
+  const pluginDir = path.join(dir, ".opencode/plugins/computer-use")
+  fs.mkdirSync(pluginDir, { recursive: true })
+  fs.writeFileSync(path.join(pluginDir, "tui.tsx"), "export default {}\n")
+  const result = install({ ...base, target: "opencode", projectDir: dir })
+  assert.equal(read(pluginDir, "tui.tsx"), "export default {}\n")
+  assert.ok(!fs.existsSync(path.join(pluginDir, "tui.ts")))
+  assert.ok(result.manual.some((item) => item.includes("tui.tsx")))
 })
 
 test("freepi: MCP servers merged into an existing file, prompt and skill copied", () => {
@@ -107,8 +177,8 @@ test("an old AGENTS.md section is replaced, not duplicated", () => {
   assert.match(next, /Never open, click or change macOS privacy/)
 })
 
-test("the macOS helper is built only when missing", { skip: process.platform !== "darwin" }, () => {
-  const dir = tempProject()
+test("the macOS helper is built only when missing", { skip: process.platform !== "darwin" }, (t) => {
+  const { dir } = tempOpencodeProject(t)
   let builds = 0
   const missing = install({ target: "opencode", projectDir: dir, nativeBinary: path.join(dir, "nope"), buildNative: () => void builds++ })
   assert.equal(builds, 1)
@@ -131,9 +201,17 @@ test("arguments", () => {
   assert.throws(() => parseInstallArgs(["vim"]), /Say which agent/)
 })
 
-test("comment stripping keeps URLs inside strings", () => {
-  const text = '{ "a": "https://x.y//z", /* c */ "b": 1 // d\n}'
-  assert.deepEqual(JSON.parse(stripJsonComments(text)), { a: "https://x.y//z", b: 1 })
+test("opencode: malformed configs are left alone with instructions to add the rules", (t) => {
+  const { dir, globalDir } = tempOpencodeProject(t)
+  fs.mkdirSync(globalDir, { recursive: true })
+  const original = '{ "permissions": ['
+  fs.writeFileSync(path.join(dir, "opencode.jsonc"), original)
+  fs.writeFileSync(path.join(globalDir, "opencode.jsonc"), original)
+  const result = install({ ...base, target: "opencode", projectDir: dir })
+  assert.equal(read(dir, "opencode.jsonc"), original)
+  assert.equal(read(globalDir, "opencode.jsonc"), original)
+  assert.ok(result.manual.some((item) => item.includes(path.join(dir, "opencode.jsonc")) && item.includes("computer_core_*")))
+  assert.ok(result.manual.some((item) => item.includes(path.join(globalDir, "opencode.jsonc")) && item.includes("computer_use")))
 })
 
 test("CLI: install runs end to end and prints next steps", () => {
