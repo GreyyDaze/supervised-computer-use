@@ -18,6 +18,7 @@ interface TaskRecord {
   clarifiedTargets?: string[]
   awaitingItem?: boolean
   released?: boolean
+  approvalBlocked?: boolean
   computerUse?: boolean
 }
 
@@ -64,7 +65,7 @@ export function continueTask(sessionID: string, turn: string): boolean {
   const tasks = load()
   const current = tasks[sessionID]
   if (!current?.task) return false
-  const { awaitingItem: _answered, ...rest } = current
+  const { awaitingItem: _answered, approvalBlocked: _blocked, ...rest } = current
   save({ ...tasks, [sessionID]: { ...rest, turn, released: false } })
   return true
 }
@@ -111,18 +112,23 @@ export function clarifyTaskItem(sessionID: string, task: TaskRecord, turn: strin
     clarifiedTargets: cleanNames([specific, ...previous.filter((old) => itemStem(old) !== itemStem(specific))]),
     awaitingItem: false,
     released: false,
+    approvalBlocked: undefined,
   } })
   return true
 }
 
-/** An explicit release prevents the same user turn from retaking the screen. */
-export function markTaskReleased(sessionID: string): void {
+/** A release prevents the same user turn from retaking the screen. */
+export function markTaskReleased(sessionID: string, options: { approvalBlocked?: boolean } = {}): void {
   if (!sessionID) return
   const tasks = load()
   const current = tasks[sessionID]
   if (current?.released) return
   // A task can end by asking for a name; its next user message can still answer it.
-  save({ ...tasks, [sessionID]: { ...(current ?? { task: "", at: stamp() }), released: true } })
+  save({ ...tasks, [sessionID]: {
+    ...(current ?? { task: "", at: stamp() }),
+    released: true,
+    ...(options.approvalBlocked ? { approvalBlocked: true } : {}),
+  } })
 }
 
 /** The user asked for a new budget, keeping the task. No session id: every session. */

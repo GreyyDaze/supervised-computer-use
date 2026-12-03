@@ -1,6 +1,7 @@
 import { clarifyTaskItem, continueTask, setTask, taskStateFor } from "../policy/index.ts"
 
 export const COMPUTER_USE_REQUEST = "supervised-computer-use"
+export const COMPUTER_USE_NOTICE = "supervised-computer-use-notice"
 
 // Recognize clear native-app and Desktop-item requests after the user enables computer use.
 // Merely mentioning a desktop feature or asking how something works isn't a request to act.
@@ -57,7 +58,8 @@ function latestRequest(messages: unknown) {
   let request: { intent: string; turn: string; computerUse: boolean } | undefined
   for (const raw of messages) {
     const message = raw as MessageLike
-    if (!message || roleOf(message) !== "user") continue
+    // OpenCode presents synthetic messages to the context hook as user text.
+    if (!message || roleOf(message) !== "user" || message.metadata?.[COMPUTER_USE_NOTICE] === true) continue
     const text = textOf(message)
     if (!text) continue
     count += 1

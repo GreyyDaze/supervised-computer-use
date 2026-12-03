@@ -1,6 +1,7 @@
 import { NAMESPACE, SERVER_NAME, type Options } from "./config.ts"
 
 export const DESKTOP_REQUEST_INSTRUCTION = "The user is asking you to use Supervised Computer Use for this task."
+export const APP_APPROVAL_BLOCKER = "App approval was not granted. The desktop task stopped for this turn."
 
 /** Display effective tool names for the current model request, including Code Mode tools. */
 export function safetyInstructions(options: Options, tools: ReadonlyMap<string, string>, released: boolean, computerUse = false): string {
@@ -13,14 +14,13 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
   const read = core("read_text")
   const corePaths = [...tools].filter(([id]) => id.startsWith(`${SERVER_NAME}_`)).map(([, path]) => path)
   const codeMode = corePaths.some((path) => path.startsWith("tools."))
-  const approval = request?.startsWith("tools.") ? `call \`execute\` and invoke \`${request}\`` : `call \`${request}\``
   const grounding = [press, core("click_ref"), core("click_text"), core("click_cell")].filter(Boolean).join(" → ")
   return [
     "COMPUTER USE (macOS, supervised only)",
     released && "- Screen control was released for this turn. Stop the desktop task until the user sends a new message.",
     !released && (computerUse || options.enabled) &&
       `- ${computerUse ? DESKTOP_REQUEST_INSTRUCTION : "Computer use is on for requests to act in native apps."} Use computer use for the desktop steps, including finding and opening items the user named. If approval or tools are unavailable or declined, report the blocker without switching to shell or file tools.`,
-    request && !released && !corePaths.length && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: ${approval}. Skip tool discovery; the approval tool is already available. Put app names in apps and any user-named items in optional targets. Preserve filename extensions the user gives.`,
+    request && !released && !corePaths.length && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: call \`${request}\`. Skip tool discovery; the approval tool is already available. Put the apps you need in a single request and any user-named items in optional targets. Preserve filename extensions the user gives.`,
     codeMode && "- Use the desktop tools in `execute` under `tools.computer_core`. For a needed schema missing from the catalog preview, use `search` in the `computer_core` namespace with the exact tool name.",
     !codeMode && corePaths.length && "- Call the listed `computer_core_*` tools directly.",
     "- Use computer use for native GUI apps. Browsers are view-only; use an available browser integration for web tasks.",

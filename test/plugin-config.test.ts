@@ -35,11 +35,11 @@ test("recognizes a desktop task after enabling computer use without redirecting 
 })
 
 test("a desktop turn tells the model what the user asked for and how to request app approval without a search", () => {
-  const tools = new Map([["computer_ctl_request_access", "tools.computer_ctl.request_access"]])
+  const tools = new Map([["computer_ctl_request_access", "computer_ctl_request_access"]])
   const options = resolveOptions({ enabled: true })
   const instructions = safetyInstructions(options, tools, false, true)
   assert.match(instructions, /The user is asking you to use Supervised Computer Use for this task/)
-  assert.match(instructions, /Start by requesting app approval: call `execute` and invoke `tools\.computer_ctl\.request_access`\. Skip tool discovery/)
+  assert.match(instructions, /Start by requesting app approval: call `computer_ctl_request_access`\. Skip tool discovery/)
   assert.doesNotMatch(safetyInstructions(options, tools, false), /The user is asking you to use Supervised Computer Use for this task/)
 })
 
@@ -47,7 +47,7 @@ test("approved desktop tools use Code Mode and look up schemas only as needed", 
   const options = resolveOptions({ enabled: true })
   assert.equal(mcpServerConfig(options).codemode, true)
   const tools = new Map([
-    ["computer_ctl_request_access", "tools.computer_ctl.request_access"],
+    ["computer_ctl_request_access", "computer_ctl_request_access"],
     ["computer_core_computer_press", "tools.computer_core.computer_press"],
   ])
   const instructions = safetyInstructions(options, tools, false, true)

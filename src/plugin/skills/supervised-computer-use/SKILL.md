@@ -8,9 +8,9 @@ compatibility: OpenCode 2.4.2 or newer on macOS, with the Supervised Computer Us
 
 ## Start with app approval
 
-Read the task first: name the source, the destination, and the apps involved. Check `computer_ctl.status`. If those apps are already approved in this session, reuse them; `request_access` then only takes screen control and shows no new prompt. For new apps, call `tools.computer_ctl.request_access` in `execute` (or `computer_ctl_request_access` directly) with them in `apps` and any user-supplied item names in `targets`. Keep filename extensions. Wait for screen control before acting.
+Read the task first: name the source, the destination, and the apps involved. Check `computer_ctl.status` in `execute` (or `computer_ctl_status` when offered directly). Call `computer_ctl_request_access` directly with the apps you need and any user-named items in `targets`. Keep filename extensions. Session approvals are reused; already approved apps only need screen control. Wait for it before acting.
 
-Mention setup only if it blocks the task. Let the user change permissions. If approval or a confirmation is refused, stop the blocked step. Do not retry it or switch to shell, file, or other tools. If you hold the screen, release it. Say what was blocked and ask the user how to proceed.
+Mention setup only if it blocks the task. Let the user change permissions. If approval is pending, wait. If it fails or a confirmation is refused, stop and report what was blocked. Release control if held, then wait for the user. Do not retry or switch to shell, file, or other tools.
 
 After approval, use the tools under `tools.computer_core` in `execute`, or the listed `computer_core_*` tools when offered directly. Launch, observe, and press are pinned. Look up other schemas by exact name only when you need them.
 

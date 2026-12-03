@@ -11,6 +11,8 @@ import {
   taskStateFor,
 } from "../policy/index.ts"
 import { active as activeLock } from "../policy/lock.ts"
+import { APP_APPROVAL_BLOCKER } from "./safety.ts"
+import { trace } from "./trace.ts"
 
 /** Words that say what kind of thing it is, not which one. They never make a name valid. */
 const GENERIC = new Set(["file", "files", "text", "note", "notes", "document", "folder", "list", "item", "items", "desktop", "email", "message", "reminder", "reminders", "the", "and"])
@@ -51,6 +53,11 @@ export interface CtxLike {
 }
 
 const permissionUpdates = new Map<string, Promise<void>>()
+const pendingAppApprovals = new Set<string>()
+
+export function hasPendingAppApproval(sessionID: string): boolean {
+  return pendingAppApprovals.has(sessionID)
+}
 
 export async function setComputerToolPermission(ctx: CtxLike, sessionID: string, allowed: boolean): Promise<void> {
   // An approval and a release can overlap while OpenCode reads or writes the rules.
@@ -71,9 +78,9 @@ export async function setComputerToolPermission(ctx: CtxLike, sessionID: string,
   }
 }
 
-export async function releaseComputerUse(ctx: CtxLike, sessionID: string): Promise<void> {
-  markTaskReleased(sessionID)
-  revokeSession(sessionID, { keepGrants: true })
+export async function releaseComputerUse(ctx: CtxLike, sessionID: string, options?: { approvalBlocked?: boolean }): Promise<void> {
+  markTaskReleased(sessionID, options)
+  if (activeLock()?.sessionID === sessionID) revokeSession(sessionID, { keepGrants: true })
   await setComputerToolPermission(ctx, sessionID, false)
 }
 
@@ -115,6 +122,7 @@ export function accessStatus(sessionID: string) {
     ...status,
     allowedItems: taskScope(task?.task, task?.targets, task?.clarifiedTargets).targets,
     screenControl: !status.lock ? "free" : status.lock.sessionID === sessionID ? "held_by_this_session" : "held_by_another_session",
+    ...(task?.approvalBlocked ? { blocker: APP_APPROVAL_BLOCKER } : {}),
     unattendedMode: false,
   } as const
 }
@@ -125,18 +133,21 @@ export function accessSummary(status: ReturnType<typeof accessStatus>): string {
     `Approved apps: ${apps || "none"}.`,
     `Allowed items for this task: ${status.allowedItems.join(", ") || "none"}.`,
     `Screen control: ${status.screenControl.replaceAll("_", " ")}.`,
-  ].join("\n")
+    status.blocker,
+  ].filter(Boolean).join("\n")
 }
 
 /**
  * Thin OpenCode adapter. All decision state lives in policy/; this module
  * only renders OpenCode's approval prompt and flips OpenCode permission rules.
  */
-export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
+export function createTools(ctx: CtxLike, isEnabled: () => boolean, post: (sessionID: string, text: string) => Promise<void>): ToolDef[] {
   const base = { options: { namespace: NAMESPACE, codemode: { pinned: true } } }
 
   const requestAccess: ToolDef = {
-    ...base,
+    // A direct call lets OpenCode end the step on rejection. Code Mode catches
+    // the rejection as an ordinary JavaScript error and can keep running.
+    options: { namespace: NAMESPACE, codemode: false },
     name: "request_access",
     description:
       "Request permission to control named macOS apps in this session. Must be called before any computer tool.",
@@ -163,7 +174,11 @@ export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
       }
       if (!isEnabled()) return { content: `Computer use is off. The user can turn it on with /${OPENCODE_COMMAND} on.` }
       const ended = { content: "Screen control was released or the task changed. Wait for a new user message before requesting access again." }
+      if (task?.approvalBlocked) return { content: APP_APPROVAL_BLOCKER }
       if (!activeTask()) return ended
+      if (hasPendingAppApproval(sessionID)) {
+        return { content: "App approval is already pending for this session. Wait for the user to answer it." }
+      }
       context.signal?.throwIfAborted()
 
       // A file or note name is not an app: the agent put "TODO" in `apps`, which granted an app
@@ -199,6 +214,7 @@ export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
         return { content: `Computer use is held by session ${check.lock.sessionID}.` }
       }
       if (check.missing.length) {
+        pendingAppApprovals.add(sessionID)
         try {
           await ctx.permission.assert({
             sessionID,
@@ -211,8 +227,26 @@ export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
             metadata: { apps: check.missing, extras, warnings: check.warnings },
           })
         } catch (error) {
-          auditDecision("deny", sessionID, { apps: check.missing, reason: "user_denied" })
+          // A late response belongs to the turn that raised the prompt. A new
+          // user message or an explicit release may have ended that turn already.
+          const current = taskStateFor(sessionID)
+          if (current?.turn === task?.turn && !current?.released) {
+            await releaseComputerUse(ctx, sessionID, { approvalBlocked: true }).catch((failure) => trace("approval:release error", failure))
+            const stopped = taskStateFor(sessionID)
+            if (stopped?.turn === task?.turn && stopped?.approvalBlocked) {
+              await post(sessionID, `${APP_APPROVAL_BLOCKER} Requested apps: ${check.missing.join(", ")}. Send a new message when you're ready to continue.`)
+                .catch((failure) => trace("approval:notice error", failure))
+            }
+          }
+          try {
+            auditDecision("deny", sessionID, { apps: check.missing, reason: "app_approval_not_granted" })
+          } catch (failure) {
+            trace("approval:audit error", failure)
+          }
+          trace("approval:assert error", error)
           throw error
+        } finally {
+          pendingAppApprovals.delete(sessionID)
         }
       }
       context.signal?.throwIfAborted()
@@ -260,8 +294,7 @@ export function createTools(ctx: CtxLike, isEnabled: () => boolean): ToolDef[] {
     async execute(_input, context) {
       await releaseComputerUse(ctx, context.sessionID)
       return {
-        content:
-          "Computer use released for this task. Computer tools are denied again; the next task can re-enable them without a new approval.",
+        content: "Computer use released for this task. Existing app approvals are kept for this session.",
       }
     },
   }
