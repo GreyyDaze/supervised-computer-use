@@ -227,6 +227,12 @@ const handlers = {
     ] } : {}),
   }),
   reveal_screenshot_text: () => ({ screenshot: "iVBORw0KGgo=" }),
+  capture_window: ({ windowId, includeFloating }) => {
+    if (windowId === 99 && includeFloating !== true) {
+      throw Object.assign(new Error("Window 99 is not on screen."), { code: "not_found" })
+    }
+    return { screenshot: "iVBORw0KGgo=", frame: { frameId: "frame-99", width: 100, height: 100 } }
+  },
   click: () => ({ ok: true }),
   press_key: (params) => {
     const receivingPid = params.targetPID ?? frontmost.pid

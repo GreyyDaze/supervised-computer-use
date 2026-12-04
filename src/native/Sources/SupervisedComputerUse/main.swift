@@ -157,7 +157,8 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
             throw CUError.badRequest("capture_window requires an integer `windowId`.")
         }
         return try screenshotResponse(params, store: frameStore, windowID: windowID) {
-            try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+            try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"),
+                              store: frameStore, includeFloating: boolParam(params, "includeFloating", default: true))
         }
 
     case "launch_app":

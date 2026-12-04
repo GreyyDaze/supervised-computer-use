@@ -2346,7 +2346,7 @@ server.registerTool(
         screenshot: string; frame: Record<string, unknown>; screenshotTextNotice?: string
       }>(
         "capture_window",
-        { windowId, maxDimension },
+        { windowId, maxDimension, includeFloating: true },
       ))
       return {
         content: [

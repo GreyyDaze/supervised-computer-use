@@ -264,6 +264,9 @@ test("preview verifies the named Quick Look panel, including the Space fallback"
     assert.notEqual(correct.isError, true, body(correct))
     assert.equal(JSON.parse(body(correct)).dispatchedVia, "finder_space")
     assert.equal(JSON.parse(body(correct)).verified, true)
+    const captured = await client.callTool({ name: "computer_capture_window", arguments: { windowId: JSON.parse(body(correct)).window.windowId } })
+    assert.notEqual(captured.isError, true, body(captured))
+    assert.equal(nativeCalls().filter(({ method }) => method === "capture_window").at(-1).params.includeFloating, true)
     await show() // A second request must not toggle the correct panel closed.
     assert.equal(nativeCalls().filter(({ method }) => method === "open_item_in_app").length, 2)
     await client.callTool({ name: "computer_key", arguments: { key: "escape", targetPID: 105 } })

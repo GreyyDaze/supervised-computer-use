@@ -67,9 +67,10 @@ func existingWindowIDs() throws -> [CGWindowID] {
 func captureWindow(
     windowId: CGWindowID,
     maxDimension: Int?,
-    store: FrameStore
+    store: FrameStore,
+    includeFloating: Bool = false
 ) throws -> Frame {
-    guard let window = listWindows().first(where: { $0.id == windowId }) else {
+    guard let window = listWindows(includeFloating: includeFloating).first(where: { $0.id == windowId }) else {
         throw CUError.notFound("Window \(windowId) is not on screen.")
     }
 
