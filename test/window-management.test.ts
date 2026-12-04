@@ -54,7 +54,7 @@ async function withWindows(env: Record<string, string>, run: (client: Client) =>
 
 const call = (client: Client, name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args })
 type Result = Awaited<ReturnType<typeof call>>
-type Window = { windowId: number; pid: number; state: string; title?: string; width: number; x: number; displayId: number }
+type Window = { windowId: number; pid: number; state: string; title?: string; width: number; x: number; displayId: number; actionable?: boolean; closeAccess?: string }
 type Receipt = { outcome: string; window: Window | null; budgetLeft: { steps: number; seconds: number } }
 const message = (result: Result) => (result.content as Array<{ text?: string }>)[0]?.text ?? ""
 const receipt = (result: Result) => result.structuredContent as unknown as Receipt
@@ -151,6 +151,50 @@ test("closing asks before dispatch and hands a save dialog to the user", macOnly
     assert.match(message(result), /target window changed or closed/)
     assert.equal(mutations().length, 1, "never retries against a different window")
     assert.equal(windows(await call(client, list, { pid: 101 })).length, 2)
+  })
+})
+
+test("a one-window close requires consent even in skip mode and never grants app access", macOnly, async () => {
+  await withWindows({ FAKE_CONFIRM_ANSWER: "yes", FAKE_NO_WINDOW_CONTROLS: "1" }, async (client) => {
+    grantAccess({ sessionID: "window-test", apps: ["TextEdit"] })
+    saveMode("skip")
+    const listed = windows(await call(client, list))
+    assert.equal(listed.find(({ windowId }) => windowId === 11)?.actionable, false)
+    assert.equal(listed.find(({ windowId }) => windowId === 11)?.closeAccess, "unavailable")
+    assert.equal(listed.find(({ windowId }) => windowId === 12)?.closeAccess, "available")
+    assert.equal(listed.find(({ windowId }) => windowId === 21)?.closeAccess, "confirmation_required")
+    assert.equal(listed.find(({ windowId }) => windowId === 51)?.closeAccess, "unavailable")
+    const closed = await call(client, windowAction, { windowId: 21, action: "close" })
+    assert.equal(receipt(closed).outcome, "closed", message(closed))
+    assert.match(records(confirmLog).at(-1).message, /only allows closing this window/)
+    assert.equal(mutations().length, 1)
+    assert.match(message(await call(client, "computer_focus", { appName: "Notes" })), /not approved/)
+  })
+  await withWindows({ FAKE_CONFIRM_ANSWER: "no" }, async (client) => {
+    grantAccess({ sessionID: "window-test", apps: ["TextEdit"] })
+    assert.match(message(await call(client, windowAction, { windowId: 21, action: "close" })), /declined/)
+    assert.equal(mutations().length, 0)
+  })
+  await withWindows({ FAKE_NO_NOTES_CLOSE: "1" }, async (client) => {
+    grantAccess({ sessionID: "window-test", apps: ["TextEdit"] })
+    const listed = windows(await call(client, list))
+    assert.equal(listed.find(({ windowId }) => windowId === 21)?.closeAccess, "unavailable")
+  })
+})
+
+test("focus reports the app actually in front and supports an exact window", macOnly, async () => {
+  await withWindows({ FAKE_ACTIVATION_FAIL: "1" }, async (client) => {
+    grantAccess({ sessionID: "window-test", apps: ["TextEdit"] })
+    const result = await call(client, "computer_focus", { appName: "TextEdit" })
+    assert.equal(result.isError, true)
+    assert.match(message(result), /did not become frontmost/)
+  })
+  await withWindows({}, async (client) => {
+    grantAccess({ sessionID: "window-test", apps: ["TextEdit"] })
+    const result = await call(client, "computer_focus", { windowId: 11 })
+    assert.equal(receipt(result).window?.windowId, 11)
+    const pid = await call(client, "computer_focus", { appName: "com.apple.TextEdit" })
+    assert.equal(JSON.parse(message(pid)).focused, true)
   })
 })
 

@@ -19,7 +19,7 @@ After approval, use the tools under `tools.computer_core` in `execute`, or the l
 1. **Observe, then report one sentence.** Check which apps and windows are open, what is selected or focused, and any dialog. State the finding in one short sentence. For a closed app, use `computer_launch_app({ identifier })` with its name or bundle ID. Use its first screen if it shows enough; otherwise use `computer_observe({ appName })`.
 2. **Plan like a person.** Decide the few steps a person would take, then check each edge case in the task: a missing or ambiguous item, a wrong window, a dialog, or an app that does not open. Say how you would handle each. Keep the plan short and internal; share a one-line plan only if it helps.
 3. **Act on the right control.** Batch known related steps as described below. Use `computer_press({ name })` or a fresh ref with `computer_click_ref({ ref })`. Narrow duplicate control names by app or role. Never guess coordinates. Reuse the action's `screen` result when it answers the next question, and adjust the plan when the screen differs.
-4. **Verify the result.** After saving, use the returned screen or `computer_expect({ text })` to check the saved item. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
+4. **Verify the result.** Check that the app saved the change, then check the result itself. For a named document or a window the user wants left open, use `computer_finish_task` with the result window ID or `preview: { name }`. Include `document: { windowId, name, includes }` when you can verify saved text. Only list helper windows this task opened and can safely close. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
 
 ## Batch known steps
 
@@ -32,9 +32,9 @@ Split the batch wherever you need a fresh look, such as after switching apps or 
 ## Open items and manage windows
 
 - Go to the location the user gave. Open a uniquely named item with `computer_press({ appName, name, open: true })`. Use the supplied name or stem; never guess from a masked label, size, type, or position. If the name is still ambiguous, ask. If selection cannot be verified after a fresh look, ask the user to open the item.
-- For a named file, `computer_open_item({ name, mode: "edit" })` opens its source in a text editor; `mode: "preview"` uses Quick Look; `appName` chooses another app. Use this when the system default is the wrong app for the task. Verify the returned window before reading or changing the file.
-- Check that the item opened in the approved app before using `computer_read_text({ ref })` on its contents. If the window is still loading, use `computer_wait_for_window`. Private text appears as `[text]`; read only the named item the user needs.
-- Pick a window ID with `computer_list_windows`. Use `computer_window_action` to focus, minimize, restore, maximize, enter full screen, or close; `computer_set_window_bounds` for exact bounds; `computer_place_window` and `computer_list_displays` for placement. Check the result and get fresh refs after moving or switching windows. For `needs_user`, let the user handle the dialog.
+- For a named file in Finder, `computer_open_item({ name, mode: "edit" })` opens its source in a text editor; `mode: "preview"` uses Quick Look. `mode: "default"` opens the user's default app, and `appName` chooses another app for editing or opening. Use preview mode when the user asks for a preview.
+- Read only the named, approved document with `computer_read_text({ ref })`. To change part of its text, use `computer_edit_text({ ref, find, replace })`; pass an expected match count only for a deliberate bulk edit. If the app doesn't support a range edit, use its Find & Replace. Save in the app and verify the contents after saving.
+- Use `computer_focus({ appName })` or `computer_focus({ windowId })` to switch and verify focus in one step. Get IDs and check `actionable` and `closeAccess` in `computer_list_windows`. Use `computer_window_action` for close and other window controls. For `needs_user`, let the user handle the dialog. Get fresh refs after switching windows.
 
 ## Respect limits and release
 

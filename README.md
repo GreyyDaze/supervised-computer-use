@@ -4,7 +4,7 @@ Let your coding agent use the apps on your Mac, with you in control.
 
 - **You approve each app** before the agent can touch it.
 - **A safety gate checks every action.** It asks you before the agent sends, deletes or submits something, refuses to change permissions or make purchases, and hands password fields to you.
-- **It sees structure, not your writing.** Notes, documents and messages show as `[text]`, screenshots have text blacked out, and secrets are hidden. It reads an item only when you ask it to by name.
+- **Your text stays private by default.** Observations hide writing as `[text]`. Screenshots can show text in the frontmost approved document when you name it. Sensitive fields and recognized secrets are masked.
 - **Every decision is logged**, and **Esc stops it** at any time.
 
 It supports three coding agents: **OpenCode**, **free-pi** and **Freebuff**, each set up with one command.
@@ -67,9 +67,11 @@ Commands:
 
 `/computer-use` still works as an alias in OpenCode. If you reject an app or a confirmation, the agent stops that step, releases the screen, and asks what you want instead. It does not route around the denial with shell or file tools.
 
-For a named file, `computer_open_item({ name, mode })` can open its source in a text editor (`edit`), show it in Quick Look (`preview`), or use another app with `appName`. It verifies the item and waits for the destination window before the agent continues.
+For a named file in Finder, `computer_open_item({ name, mode })` opens the file in a text editor (`edit`), shows it in Finder Quick Look (`preview`), or opens it with the user's default app (`default`). `appName` chooses an app for edit or default mode. Quick Look can use Finder's Space shortcut if the menu does not open a panel. Open reports success only when it has verified the named result in front.
 
-For window management, `computer_list_windows` shows window IDs and includes minimized windows of approved apps. Use an ID with `computer_window_action` (focus, minimize, restore, maximize, full screen, close), `computer_set_window_bounds` (move or resize), or `computer_place_window` (tile, center, or place on another display). Results show the actual window state. If closing presents a save dialog, the user decides what to do.
+`computer_focus` brings an approved app or exact window forward and verifies focus in one call. `computer_list_windows` shows IDs, available controls, and whether closing needs one-time approval. A one-time close doesn't approve the app. If closing presents a save dialog, you decide what to do.
+
+`computer_edit_text` replaces exact text in one editable field of a named document without replacing the whole field. It expects one match by default; an explicit count supports deliberate bulk changes. Replacing all existing text with `set_value` requires `replaceEntireText: true`. Save in the app. For workflows that need a particular window left in front, `computer_finish_task` can check a named document, close explicitly listed windows opened by the task, and verify the final window or preview.
 
 ### free-pi
 
@@ -134,6 +136,7 @@ Set these in the environment your agent starts the server with.
 | `COMPUTER_USE_TIMEOUT_MS` | not set | Optional starting time limit in milliseconds. `/supervised-computer-use budget 80 10m`, `budget task 80 10m`, and `budget none` change limits without a restart |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids) |
+| `COMPUTER_USE_SCREENSHOT_TEXT` | `target` | `none` masks all detected text; `target` can show text only in the verified named document; `all` opts into recognized text in the frontmost approved window. Secure fields, excluded windows and detected secrets stay masked. |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them |
 | `COMPUTER_USE_TOOLS` | all | `core` lists the main tools, including window management on macOS |
 

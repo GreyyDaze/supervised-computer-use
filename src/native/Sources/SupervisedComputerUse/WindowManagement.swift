@@ -7,7 +7,7 @@ import CoreGraphics
 private typealias GetWindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> Int32
 private let getAXWindowID = dlsym(dlopen(nil, RTLD_NOW), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: GetWindowID.self) }
 
-private func windowID(_ element: AXUIElement) -> CGWindowID? {
+func axWindowID(_ element: AXUIElement) -> CGWindowID? {
     var id: CGWindowID = 0
     guard getAXWindowID?(element, &id) == AXError.success.rawValue, id != kCGNullWindowID else { return nil }
     return id
@@ -87,9 +87,14 @@ private struct ManagedWindow {
     var focusedInApp: Bool {
         let app = AXUIElementCreateApplication(pid)
         guard let focused = elementAttribute(app, kAXFocusedWindowAttribute) else { return false }
-        return CFEqual(element, focused)
+        return CFEqual(element, focused) || axWindowID(focused) == id
     }
-    var focused: Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && focusedInApp }
+    var focused: Bool { isFrontmost(pid) && focusedInApp }
+
+    var canClose: Bool {
+        guard let button = elementAttribute(element, kAXCloseButtonAttribute) else { return false }
+        return (attribute(button, kAXEnabledAttribute) as? Bool) != false
+    }
 
     var hasDialog: Bool {
         func isDialog(_ candidate: AXUIElement) -> Bool {
@@ -126,7 +131,7 @@ private struct ManagedWindow {
         else if fullScreen == true { state = "full_screen" }
         else if let bounds, let display, sameBounds(bounds, display.workArea) { state = "maximized" }
         else { state = minimized == nil && fullScreen == nil ? "unknown" : "normal" }
-        var result: [String: Any] = ["windowId": windowID(element) ?? id, "pid": pid, "state": state, "focused": focused]
+        var result: [String: Any] = ["windowId": axWindowID(element) ?? id, "pid": pid, "state": state, "focused": focused]
         result["displayId"] = display.map { $0.id as Any } ?? NSNull()
         if let bounds {
             result["x"] = bounds.minX
@@ -139,22 +144,31 @@ private struct ManagedWindow {
 }
 
 final class WindowManagement {
-    private var bindings: [UUID: ManagedWindow] = [:]
+    private var bindings: [UUID: (window: ManagedWindow, closeOnly: Bool)] = [:]
     private var bindingOrder: [UUID] = []
     private var previousBounds: [CGWindowID: (window: ManagedWindow, bounds: CGRect)] = [:]
     private var pendingClose: ManagedWindow?
 
-    func list(approvedPids: Set<pid_t>, pid: pid_t?) -> [[String: Any]] {
+    func list(approvedPids: Set<pid_t>, closeOnlyPids: Set<pid_t>, pid: pid_t?) -> [[String: Any]] {
         let displays = WindowDisplay.connected
         let visible = listWindows().filter { pid == nil || $0.pid == pid }
         let windows = approvedPids.filter { pid == nil || $0 == pid }.sorted().flatMap { managedWindows($0) }
         let byID = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let visibleIDs = Set(visible.map(\.id))
+        // Inspect only the close control of unapproved, visible windows. Do not expose their AX state.
+        let closeOnlyOwners = Set(visible.map(\.pid)).intersection(closeOnlyPids).subtracting(approvedPids)
+        let canRequestClose = Set(closeOnlyOwners.flatMap { owner in
+            managedWindows(owner).filter { visibleIDs.contains($0.id) && $0.canClose && !$0.hasDialog }.map(\.id)
+        })
         let onScreen = visible.map { window -> [String: Any] in
             if let managed = byID[window.id], managed.pid == window.pid {
-                return window.json.merging(managed.state(displays: displays, fallbackBounds: window.bounds)) { _, new in new }
+                var result = window.json.merging(managed.state(displays: displays, fallbackBounds: window.bounds)) { _, new in new }
+                result["accessible"] = true
+                result["canClose"] = managed.canClose
+                return result
             }
             var result = window.json
+            result["canClose"] = canRequestClose.contains(window.id)
             result["state"] = "unknown"
             result["displayId"] = WindowDisplay.containing(window.bounds, from: displays).map { $0.id as Any } ?? NSNull()
             return result
@@ -163,15 +177,20 @@ final class WindowManagement {
             var result = window.state(displays: displays)
             result["owner"] = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? ""
             result["title"] = attributeString(window.element, kAXTitleAttribute) ?? ""
+            result["accessible"] = true
+            result["canClose"] = window.canClose
             return result
         }
         return onScreen + offScreen
     }
 
-    func bind(id: CGWindowID, approvedPids: Set<pid_t>) throws -> [String: Any] {
+    func bind(id: CGWindowID, approvedPids: Set<pid_t>, closeOnlyPid: pid_t? = nil) throws -> [String: Any] {
         try ensureNoCloseDialog()
         let owner = windowOwner(id: id)
-        if let owner, !approvedPids.contains(owner) { return ["pid": owner] }
+        let closeOnly = closeOnlyPid != nil
+        if closeOnly {
+            guard owner == closeOnlyPid else { throw CUError.notFound("The window or its owner changed before it could be approved.") }
+        } else if let owner, !approvedPids.contains(owner) { return ["pid": owner] }
         guard AXIsProcessTrusted() else { throw CUError.permission("Accessibility is required to manage windows.") }
         guard getAXWindowID != nil else { throw CUError.failed("This macOS version could not match Accessibility windows to window IDs.") }
         let pids = owner.map { [$0] } ?? approvedPids.sorted()
@@ -179,8 +198,11 @@ final class WindowManagement {
         guard matches.count == 1, let window = matches.first else {
             throw CUError.notFound("No unique, accessible window matches this ID. Use computer_list_windows to choose a current window in an approved app.")
         }
+        if closeOnly, !window.canClose || window.hasDialog {
+            throw CUError.failed("macOS does not expose an available close button for this window.")
+        }
         let token = UUID()
-        bindings[token] = window
+        bindings[token] = (window, closeOnly)
         bindingOrder.append(token)
         if bindingOrder.count > 128 { bindings.removeValue(forKey: bindingOrder.removeFirst()) }
         return ["pid": window.pid, "windowToken": token.uuidString, "focusedInApp": window.focusedInApp,
@@ -196,21 +218,23 @@ final class WindowManagement {
     }
 
     func run(_ method: String, params: [String: Any]) throws -> [String: Any] {
-        guard let token = stringParam(params, "windowToken").flatMap(UUID.init(uuidString:)),
-              let window = bindings.removeValue(forKey: token),
-              Int(window.id) == intParam(params, "windowId"), window.isLive,
-              windowID(window.element) == window.id else {
-            throw CUError.notFound("The target window changed or closed. Use computer_list_windows to select it again.")
+        let binding = try takeBinding(params)
+        let window = binding.window
+        let action = stringParam(params, "action") ?? ""
+        guard !binding.closeOnly || method == "window_action" && action == "close" else {
+            throw CUError.permission("This approval allows only closing this one window.")
         }
         guard !boolParam(params, "requireFocusedWindow") || window.focusedInApp else {
             throw CUError.permission("The System Settings window changed. Verify the current page before retrying.")
         }
-        guard !window.hasDialog else { throw CUError.failed("An app dialog is open. Ask the user to resolve it before managing this window.") }
+        if !(method == "window_action" && action == "focus"), window.hasDialog {
+            throw CUError.failed("An app dialog is open. Ask the user to resolve it before managing this window.")
+        }
 
         let displays = WindowDisplay.connected
         switch method {
         case "window_action":
-            return try perform(stringParam(params, "action") ?? "", on: window, displays: displays)
+            return try perform(action, on: window, displays: displays)
         case "set_window_bounds":
             let current = try movableBounds(window)
             let fields = try ["x", "y", "width", "height"].map { key -> Double? in
@@ -235,6 +259,24 @@ final class WindowManagement {
         }
     }
 
+    func documentStatus(_ params: [String: Any]) throws -> [String: Any] {
+        let binding = try takeBinding(params)
+        guard !binding.closeOnly, let name = stringParam(params, "name") else {
+            throw CUError.permission("The document window must belong to an approved app.")
+        }
+        return try checkDocument(binding.window.element, name: name, includes: stringArrayParam(params, "includes"))
+    }
+
+    private func takeBinding(_ params: [String: Any]) throws -> (window: ManagedWindow, closeOnly: Bool) {
+        guard let token = stringParam(params, "windowToken").flatMap(UUID.init(uuidString:)),
+              let binding = bindings.removeValue(forKey: token),
+              Int(binding.window.id) == intParam(params, "windowId"), binding.window.isLive,
+              axWindowID(binding.window.element) == binding.window.id else {
+            throw CUError.notFound("The target window changed or closed. Use computer_list_windows to select it again.")
+        }
+        return binding
+    }
+
     private func managedWindows(_ pid: pid_t) -> [ManagedWindow] {
         guard AXIsProcessTrusted() else { return [] }
         let app = AXUIElementCreateApplication(pid)
@@ -249,7 +291,7 @@ final class WindowManagement {
         }
         return elements.compactMap { element in
             AXUIElementSetMessagingTimeout(element, 0.4)
-            guard let id = windowID(element), attributeString(element, kAXRoleAttribute) == (kAXWindowRole as String),
+            guard let id = axWindowID(element), attributeString(element, kAXRoleAttribute) == (kAXWindowRole as String),
                   attributeString(element, kAXSubroleAttribute) != "AXUnknown" else { return nil }
             return ManagedWindow(id: id, pid: pid, element: element)
         }
@@ -259,11 +301,20 @@ final class WindowManagement {
         switch action {
         case "focus":
             if window.focused { return result("unchanged", window, displays) }
-            guard window.minimized != true else { throw CUError.failed("Restore the minimized window before focusing it.") }
-            try StopMonitor.shared.ensureNotStopped()
-            _ = NSRunningApplication(processIdentifier: window.pid)?.activate(options: [])
-            try performAX(kAXRaiseAction, on: window.element, operation: "focus")
-            return verify(window, displays, "The window did not become focused.") { window.focused }
+            if window.minimized == true {
+                try setAX(kAXMinimizedAttribute, on: window.element, value: kCFBooleanFalse, operation: "restore")
+                guard waitForDesktop(seconds: 0.6, { window.minimized != true }) else {
+                    return result("not_applied", window, displays, "The window stayed minimized.")
+                }
+            }
+            _ = try activateApp(pid: window.pid)
+            if !window.focused {
+                try StopMonitor.shared.ensureNotStopped()
+                // Some windows raise despite an AX error (notably during a Space transition).
+                _ = AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
+            }
+            let focused = waitForDesktop(seconds: 1.2) { window.focused }
+            return result(focused ? "applied" : "not_applied", window, displays, focused ? nil : "The requested window did not become frontmost.")
         case "minimize":
             if window.minimized == true { return result("unchanged", window, displays) }
             try pressButton(kAXMinimizeButtonAttribute, on: window)

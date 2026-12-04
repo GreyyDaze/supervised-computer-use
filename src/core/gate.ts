@@ -51,6 +51,8 @@ export interface GateInput {
   settingsPage?: string | null
   /** True when the app is System Settings. */
   inSettings?: boolean
+  /** A temporary approval for exactly one unapproved window, even in skip mode. */
+  oneWindowClose?: boolean
 }
 
 export interface GateDecision {
@@ -185,15 +187,15 @@ export function decideAction(input: GateInput): GateDecision {
   }
 
   // 2. Secrets go to the human, in every mode.
+  if (input.method === "edit_text" && isSecretField(target)) return result("deny", "secret_edit", "secret", true)
   if ((input.method === "type_text" || input.method === "ax_action" && input.params.action === "set_value") && isSecretField(target)) {
     return result("handover", "secret_field", "secret", true)
   }
 
-  if (input.mode === "skip") return result("run", "skip_mode", "none", false)
-
-  if (input.method === "window_action" && input.params.action === "close") {
+  if (input.method === "window_action" && input.params.action === "close" && (input.mode !== "skip" || input.oneWindowClose)) {
     return result("ask", "window_close", "confirm", true)
   }
+  if (input.mode === "skip") return result("run", "skip_mode", "none", false)
 
   // 3. Commit points.
   const confirmWord = !!label && (EXTERNAL_WORDS.test(label) || IN_APP_DESTRUCTIVE_WORDS.test(label))

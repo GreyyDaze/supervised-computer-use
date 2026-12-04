@@ -144,17 +144,19 @@ func appState(
     let finder = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder"
     let focused = elementAttribute(app, kAXFocusedWindowAttribute)
     var windows = windowElements(app)
-    let focusedIndex = focused.flatMap { window in windows.firstIndex { CFEqual($0, window) } }
     // Background windows shouldn't use the entire observation budget before the working window.
-    if let focusedIndex, focusedIndex > 0 { windows.insert(windows.remove(at: focusedIndex), at: 0) }
+    if let focused {
+        windows.removeAll { sameAXWindow($0, focused) }
+        windows.insert(focused, at: 0)
+    }
     var nodes: [[String: Any]] = []
     let roots = windows.compactMap {
         walk($0, store: store, depth: 0, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, nodes: &nodes)
     }
-    return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots, focusedRoot: focusedIndex == nil ? nil : roots.first)
+    return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots, focusedRoot: focused == nil ? nil : roots.first)
 }
 
-func performAXAction(store: AXStore, stateID: String?, ref: String, action: String, value: String?) throws {
+func performAXAction(store: AXStore, stateID: String?, ref: String, action: String, value: String?, replaceEntireText: Bool) throws -> [String: Any] {
     if let stateID, stateID != store.stateID {
         throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
     }
@@ -171,9 +173,7 @@ func performAXAction(store: AXStore, stateID: String?, ref: String, action: Stri
         guard let value else {
             throw CUError.badRequest("set_value requires a `value` string.")
         }
-        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef) == .success else {
-            throw CUError.failed("AX set_value failed on \(ref).")
-        }
+        return try setElementValue(element, ref: ref, value: value, replaceEntireText: replaceEntireText)
     case "confirm":
         guard AXUIElementPerformAction(element, kAXConfirmAction as CFString) == .success else {
             throw CUError.failed("AX confirm failed on \(ref).")
@@ -183,6 +183,7 @@ func performAXAction(store: AXStore, stateID: String?, ref: String, action: Stri
     default:
         throw CUError.badRequest("Unknown AX action \(action). Use press, set_value, or confirm.")
     }
+    return ["ok": true, "ref": ref, "action": action]
 }
 
 /// Resolve an element ref to its global frame. Element refs come from
@@ -454,7 +455,7 @@ private func liveSelection(pid: pid_t, expectedPath: [AXUIElement]) -> (focus: A
     // If focus is reported as a window or scroll area, inspect the expected item's container
     // only when it lies under that focus. A selected row in another window can't authorize Open.
     var selected = selection(in: focusPath)
-    if selected == nil, expectedPath.contains(where: { CFEqual($0, focused) }) {
+    if selected?.isEmpty != false, expectedPath.contains(where: { CFEqual($0, focused) }) {
         selected = selection(in: expectedPath)
     }
     return (focused, selected)
@@ -504,23 +505,104 @@ private func requireSelectedItem(pid: pid_t, expected: AXUIElement) throws {
     }
 }
 
-private func normalizedName(_ text: String) -> String {
+func normalizedName(_ text: String) -> String {
     text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 }
 
 /// The file URL of the verified list row. AXURL resolves Finder's file reference URL to a path.
 func selectedFileURL(_ row: AXUIElement, name: String) throws -> URL {
-    let wanted = normalizedName(name)
-    let fields = childElements(row).filter { attributeString($0, kAXRoleAttribute) == "AXCell" }.flatMap(childElements)
-    let matches = fields.filter {
-        attributeString($0, kAXRoleAttribute) == "AXTextField" &&
-            attributeString($0, kAXValueAttribute).map(normalizedName) == wanted
-    }
-    guard matches.count == 1, let field = matches.first,
-          let url = attribute(field, "AXURL") as? URL, url.isFileURL else {
-        throw CUError.selectionChanged("The selected file's name or location changed before Open. Observe the file list again.")
+    let named = try requireItemName(row, name: name)
+    guard let url = itemFileURL(row, named: named, name: name) else {
+        throw CUError.selectionUnverified("The selected item's file URL is unavailable or does not match its name. Quick Look does not require this URL.")
     }
     return url
+}
+
+private func itemFileURL(_ item: AXUIElement, named: AXUIElement, name: String) -> URL? {
+    let owners = lineage(of: named).prefix { !CFEqual($0, item) } + [item]
+    for owner in owners {
+        if let url = fileURL(from: attribute(owner, kAXURLAttribute)), matchesDisplayedFileName(url.lastPathComponent, name) { return url }
+    }
+    return nil
+}
+
+/// Verify the observed label against the row itself or a name cell. This does not depend on AXURL.
+func requireItemName(_ item: AXUIElement, name: String) throws -> AXUIElement {
+    let wanted = normalizedName(name)
+    func find(_ element: AXUIElement, depth: Int) -> AXUIElement? {
+        let role = attributeString(element, kAXRoleAttribute)
+        if [kAXTitleAttribute, kAXDescriptionAttribute].contains(where: { attributeString(element, $0).map(normalizedName) == wanted }) ||
+            ["AXTextField", "AXStaticText", "AXCell"].contains(role ?? "") &&
+            attributeString(element, kAXValueAttribute).map(normalizedName) == wanted { return element }
+        guard depth < 4 else { return nil }
+        for child in childElements(element).prefix(40) {
+            if let named = find(child, depth: depth + 1) { return named }
+        }
+        return nil
+    }
+    guard let found = find(item, depth: 0) else {
+        throw CUError.selectionChanged("The selected item no longer has the observed name. Observe the file list again.")
+    }
+    return found
+}
+
+func previewFinderItem(pid: pid_t, store: AXStore, stateID: String, ref: String, name: String,
+                       useSpace: Bool, expectedURL: String?) throws -> [String: Any] {
+    guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" else {
+        throw CUError.badRequest("Quick Look uses the named file in Finder.")
+    }
+    let item = try selectionTarget(pid: pid, store: store, stateID: stateID, ref: ref)
+    let named = try requireItemName(item, name: name)
+    let url = itemFileURL(item, named: named, name: name)
+    if let expectedURL, url?.absoluteString != expectedURL {
+        throw CUError.selectionChanged("The file changed before the Quick Look fallback. Verify the selected file before retrying.")
+    }
+    var result: [String: Any] = ["opened": true, "app": "Quick Look", "pid": pid]
+    result["fileURL"] = url?.absoluteString
+    func panelIsOpen() throws -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        let focused = elementAttribute(app, kAXFocusedWindowAttribute)
+        guard let panel = frontFinderPreview(pid: pid, app: app, focused: focused) else { return false }
+        guard quickLookShows(panel, name: name, expectedURL: url) else {
+            throw CUError.selectionChanged("A different Quick Look panel is open. Dismiss it and verify the selected file before retrying.")
+        }
+        return true
+    }
+    if try panelIsOpen() { return result }
+    if !useSpace {
+        do {
+            try requireSelectedItem(pid: pid, expected: item)
+        } catch CUError.selectionChanged {
+            // Only reselect the exact row in the same focused file list, never a same-named file elsewhere.
+            try selectFinderRow(item)
+            _ = waitForDesktop(seconds: 0.3) { (try? requireSelectedItem(pid: pid, expected: item)) != nil }
+        }
+    }
+    let quickLook = useSpace ? nil : menuInfo(pid: pid, key: "y", modifiers: ["cmd"]).shortcut
+    guard isFrontmost(pid) else {
+        throw CUError.selectionChanged("Finder is no longer frontmost. Focus the requested folder before previewing.")
+    }
+    _ = try requireItemName(item, name: name)
+    try requireSelectedItem(pid: pid, expected: item)
+    try StopMonitor.shared.ensureNotStopped()
+    if let quickLook, (attribute(quickLook, kAXEnabledAttribute) as? Bool) == true {
+        let status = AXUIElementPerformAction(quickLook, kAXPressAction as CFString)
+        if status == .success || status == .cannotComplete {
+            result["dispatchedVia"] = "finder_quick_look_menu"
+            return result
+        }
+        guard status == .actionUnsupported || status == .notImplemented else {
+            throw CUError.failed("Finder did not confirm its Quick Look command. Check for an open preview before retrying.")
+        }
+    }
+    // A late menu response can open the panel during the fallback. Never toggle a visible panel closed.
+    if try panelIsOpen() { return result }
+    try requireSelectedItem(pid: pid, expected: item)
+    guard isFrontmost(pid) else { throw CUError.selectionChanged("Finder lost focus before the Space shortcut.") }
+    try StopMonitor.shared.ensureNotStopped()
+    try pressKey("space", targetPID: pid)
+    result["dispatchedVia"] = "finder_space"
+    return result
 }
 
 /// Finder can report the right selection while a posted key does nothing. Invoke its actual Open
@@ -534,18 +616,7 @@ func openFinderFile(_ row: AXUIElement, pid: pid_t, name: String) throws -> Bool
           (attribute(open, kAXEnabledAttribute) as? Bool) == true else {
         throw CUError.selectionUnverified("Finder's Open command is unavailable. Check the selected file or ask the user to open it.")
     }
-    func normalized(_ text: String) -> String {
-        text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-    let expectedName = normalized(name)
-    let fields = childElements(row).filter { attributeString($0, kAXRoleAttribute) == "AXCell" }.flatMap(childElements)
-    let filenameMatches = fields.filter {
-        attributeString($0, kAXRoleAttribute) == "AXTextField" &&
-            attributeString($0, kAXValueAttribute).map(normalized) == expectedName
-    }
-    guard filenameMatches.count == 1 else {
-        throw CUError.selectionChanged("Finder's selected filename changed before Open. Observe the file list again.")
-    }
+    _ = try requireItemName(row, name: name)
     // Menu inspection and filename lookup can take time. Recheck the same selection at dispatch.
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
         throw CUError.selectionChanged("Finder is no longer frontmost. Observe the file list again before Open.")

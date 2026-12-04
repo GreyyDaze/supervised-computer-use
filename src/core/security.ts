@@ -180,7 +180,7 @@ export function appMatches(grantApp: string, app: AppInfo): boolean {
 /** Methods that send input to an app. */
 export const WINDOW_INPUT_METHODS = new Set(["window_action", "set_window_bounds", "place_window"])
 export const INPUT_METHODS = new Set([
-  "ax_action", "click", "click_ref", "drag", "type_text", "press_key", "scroll", ...WINDOW_INPUT_METHODS,
+  "ax_action", "click", "click_ref", "drag", "type_text", "edit_text", "press_key", "scroll", ...WINDOW_INPUT_METHODS,
 ])
 /** System Settings. Which of its pages are off limits is decided by the gate's fixed permission
  *  words (src/core/gate.ts), not a list of page names. */
@@ -332,7 +332,7 @@ export function browserHandoff(task: string, url?: string): BrowserHandoff {
 // Audit and file paths
 // ---------------------------------------------------------------------------
 
-const REDACT_KEYS = new Set(["text", "value"])
+const REDACT_KEYS = new Set(["text", "value", "find", "replace", "expectedFileURL"])
 
 /** Typed text and clipboard contents never reach disk; only their length does. */
 export function redactParams(params: Record<string, unknown>): Record<string, unknown> {

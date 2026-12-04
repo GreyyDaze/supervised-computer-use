@@ -421,6 +421,31 @@ export function targetOpen(nodes: AXNode[], scope: Scope): boolean {
   })
 }
 
+/** Bind an in-place edit to its own named window or selected item, never another window in the same app. */
+export function editAnchor(nodes: AXNode[] | undefined, ref: string, scope: Scope) {
+  if (!nodes || !scope.targets.length) return undefined
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const node = byRef.get(ref)
+  if (!node || !["AXTextArea", "AXTextField"].includes(node.role) || node.subrole === "AXSecureTextField") return undefined
+  const parentOf = parents(nodes)
+  function windowOf(child: AXNode) {
+    let up: AXNode | undefined = child
+    for (let depth = 0; up && depth < 40; depth++) {
+      if (up.role === "AXWindow") return up
+      up = byRef.get(parentOf.get(up.ref) ?? "")
+    }
+  }
+  const window = windowOf(node)
+  if (!window) return undefined
+  if (window.title && namesTarget(window.title, scope)) return { windowRef: window.ref, name: window.title }
+  // A list-backed editor such as Notes shows the document next to its selected row.
+  if (node.role !== "AXTextArea") return undefined
+  const selected = [...new Set(listItems(nodes).values())].filter((item) => item.selected === true && windowOf(item) === window)
+  if (selected.length !== 1) return undefined
+  const name = itemLabel(selected[0].ref, byRef)
+  if (name && namesTarget(name, scope)) return { windowRef: window.ref, name, selectedRef: selected[0].ref }
+}
+
 /** May the model read this element's text? Only on a named item the task needs to read or change. */
 export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: true } | { ok: false; reason: string } {
   // Editing a named item needs its text too ("resize the black.svg file", "add items to the TODO").
@@ -479,7 +504,8 @@ export function inputAllowed(nodes: AXNode[] | undefined, scope: Scope): { ok: t
 /** OCR words are never returned: only where text is, so the agent can still aim. */
 export function shieldOcr(result: { text?: string[]; [key: string]: unknown }) {
   const lines = result.text ?? []
-  return { ...result, text: lines.map(() => HIDDEN), lines: lines.length }
+  const boxes = (result.boxes as Array<{ text?: string }> | undefined)?.map((box) => ({ ...box, text: HIDDEN }))
+  return { ...result, text: lines.map(() => HIDDEN), ...(boxes ? { boxes } : {}), lines: lines.length }
 }
 
 /** A match only echoes what the agent asked for; the rest of the line is hidden. */

@@ -20,7 +20,7 @@ struct WindowInfo {
     }
 }
 
-func listWindows() -> [WindowInfo] {
+func listWindows(includeFloating: Bool = false) -> [WindowInfo] {
     let raw = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
     ) as? [[String: Any]] ?? []
@@ -33,7 +33,7 @@ func listWindows() -> [WindowInfo] {
               let width = number(bounds["Width"]), let height = number(bounds["Height"]),
               width > 1, height > 1 else { return nil }
         let layer = entry[kCGWindowLayer as String] as? Int ?? 0
-        guard layer == 0 else { return nil }
+        guard layer == 0 || includeFloating && layer > 0 else { return nil }
 
         return WindowInfo(
             id: id,
@@ -52,6 +52,13 @@ func windowListJSON() -> [[String: Any]] {
 func windowOwner(id: CGWindowID) -> pid_t? {
     let descriptions = CGWindowListCreateDescriptionFromArray([NSNumber(value: id)] as CFArray) as? [[String: Any]]
     return descriptions?.first?[kCGWindowOwnerPID as String] as? pid_t
+}
+
+func existingWindowIDs() throws -> [CGWindowID] {
+    guard let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        throw CUError.failed("macOS did not provide the window list.")
+    }
+    return windows.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
 }
 
 /// Capture one window by cropping the full-resolution display image at the
@@ -87,8 +94,8 @@ func captureWindow(
 
     let cropX = max(0, Int(((window.x - originX) * pixelsPerPoint).rounded()))
     let cropYTop = max(0, Int(((window.y - originY) * pixelsPerPoint).rounded()))
-    let cropWidth = min(full.width - cropX, Int((window.width * pixelsPerPoint).rounded()))
-    let cropHeight = min(full.height - cropYTop, Int((window.height * pixelsPerPoint).rounded()))
+    let cropWidth = min(full.width, Int(((window.x + window.width - originX) * pixelsPerPoint).rounded())) - cropX
+    let cropHeight = min(full.height, Int(((window.y + window.height - originY) * pixelsPerPoint).rounded())) - cropYTop
     guard cropWidth > 0, cropHeight > 0 else {
         throw CUError.failed("Window is outside the captured display.")
     }
@@ -118,11 +125,11 @@ func captureWindow(
             displayID: displayID,
             pixelWidth: outWidth,
             pixelHeight: outHeight,
-            pointWidth: window.width,
-            pointHeight: window.height,
-            pixelsPerPoint: Double(outWidth) / window.width,
-            originX: window.x,
-            originY: window.y,
+            pointWidth: Double(cropWidth) / pixelsPerPoint,
+            pointHeight: Double(cropHeight) / pixelsPerPoint,
+            pixelsPerPoint: Double(outWidth) / Double(cropWidth) * pixelsPerPoint,
+            originX: originX + Double(cropX) / pixelsPerPoint,
+            originY: originY + Double(cropYTop) / pixelsPerPoint,
             capturedAt: ISO8601DateFormatter().string(from: Date())
         )
     )

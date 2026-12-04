@@ -12,7 +12,7 @@ There is no unattended mode, and no setting that skips your app approval.
 
 ## Your approval
 
-1. **Nothing runs until you approve an app.** The agent asks for the apps it needs by name. Requests show warnings for risky apps:
+1. **Apps require approval.** The agent asks for the apps it needs by name. If macOS exposes the close button of a single unapproved window, you can approve just that close; the app stays unapproved. Requests show warnings for risky apps:
    - Terminal, iTerm, VS Code, Cursor: *can run commands on your computer*
    - Finder: *can open, change or delete files and run scripts*
    - System Settings: *can change system settings*
@@ -54,17 +54,17 @@ Change it with `/supervised-computer-use mode manual|auto|skip` (OpenCode) or `s
 
 ## What the agent sees
 
-The agent sees the structure of an app, not what people wrote in it. This is always on.
+Accessibility observations show the structure of an app and mask what people wrote in it.
 
 - **Control names, not content.** It sees buttons, menus, switches, list rows and their names. Text people wrote (notes, documents, messages, web pages, text fields) shows as `[text]`. In a list, each row shows only its first label (for example a note's title), not its preview.
-- **Screenshots have all text blacked out**, here on your Mac, before the image is sent. If the text scan fails, no screenshot is sent at all.
-- **Reading needs your words.** The agent can read an item only when your request asks to read it by name, for example *Summarize my "Groceries" note*, and only once that item is open. It reads up to 2000 characters at a time. A request that doesn't name an item, or that only asks to create or change something, reads nothing.
+- **Screenshot text is filtered locally.** By default (`COMPUTER_USE_SCREENSHOT_TEXT=target`), only reliably recognized text in the frontmost approved document you named can be shown. Choose `none` to mask all detected text, or explicitly choose `all` for recognized text in the frontmost approved window. Other windows, secure fields, and recognized secrets stay masked. If the scope can't be verified, the screenshot stays fully text-masked. Zoom, grid, and recordings still mask all detected text.
+- **Reading needs your words.** The agent can read text when you name the item to read or change, for example *Summarize my "Groceries" note*, and only once that item is open. The text reader returns up to 2000 characters at a time.
 - **Typing stays on the named item.** If your request names an item to open or edit, the agent can type only into that item (or type its name to search for it).
 - **Secrets are hidden everywhere**: known key formats (OpenAI, Anthropic, GitHub, AWS, Slack, Google, Stripe and others), private keys, login tokens, card numbers, recovery phrases, and values after words like "password:" or "pin is". This applies to everything the agent receives and to the logs and memory on disk.
 - **The clipboard** shows only its length.
 - **free-pi and Freebuff** show your request in the approval prompt. Check that it matches what you asked: it decides what may be read.
 
-Limits: row names and window titles are visible (often a note's or document's title). The secret patterns can miss a secret written as normal words, and can hide harmless things like some IDs. When you ask the agent to read something, those words do reach the model, because you asked. Zero exposure needs a local model or a separate machine.
+Limits: row names and window titles can be visible. Screenshot text is filtered by OCR and secret patterns; unusual text or a misread secret can escape detection, and harmless text can be masked. Use `none` if you want to keep all detected screenshot text hidden.
 
 ## While it runs
 

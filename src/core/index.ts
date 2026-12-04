@@ -55,6 +55,7 @@ import {
 import { auditDecision, budgetFor, expectItemClarification, grantAccess, revokeSession } from "../policy/index.ts"
 import {
   HIDDEN,
+  editAnchor,
   maskSecrets,
   readAllowed,
   inputAllowed,
@@ -75,6 +76,7 @@ import {
   type Scope,
 } from "./shield.ts"
 import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, type GateTarget } from "./gate.ts"
+import { safeScreenshotText, screenshotTextMode } from "./screenshot-text.ts"
 
 const bridge = new NativeBridge()
 const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
@@ -86,6 +88,7 @@ export const CORE_TOOLS = new Set([
   "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
   "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
   "computer_list_windows", "computer_list_displays", "computer_window_action", "computer_set_window_bounds", "computer_place_window",
+  "computer_focus", "computer_edit_text", "computer_finish_task",
 ])
 const ALL_TOOLS = process.env.COMPUTER_USE_TOOLS !== "core"
 // One choke point: every tool result passes the secret filter on its way to the model.
@@ -121,8 +124,11 @@ const startingLimits = limitsFor(budgetFor())
 const sessionBudget = new SessionBudget(startingLimits.steps, startingLimits.time)
 /** Inside a wait tool, its polls are free: the wait itself was charged once. */
 const insideWait = new AsyncLocalStorage<true>()
+const modelScreenshot = new AsyncLocalStorage<true>()
 const watchdog = new Watchdog()
 const failedOpens = new Map<string, { screen?: string; selection: string; reason: SelectionError }>()
+const taskOpenedWindows = new Map<number, { pid: number; title: string; closed?: boolean }>()
+let activePreview: { pid: number; name: string; windowId: number; fileURL?: string } | undefined
 /** Which task the budget belongs to. A new task (a new user message, a new approval with a task,
  *  or the user's reset command) changes it, and only then does a new budget start. The model
  *  cannot change it: no tool of its own writes the task file. */
@@ -138,6 +144,8 @@ function chargeStep(): void {
     sessionBudget.reset()
     watchdog.reset()
     failedOpens.clear()
+    taskOpenedWindows.clear()
+    activePreview = undefined
   }
   sessionBudget.check()
 }
@@ -245,23 +253,35 @@ async function appForPid(pid: number): Promise<AppInfo> {
 }
 
 type RunningApp = AppInfo & { pid: number }
-type WindowTarget = { app: AppInfo; token?: string; focusedInApp?: boolean; title?: string }
+type WindowTarget = { pid: number; app: AppInfo; token?: string; focusedInApp?: boolean; title?: string; oneWindowClose?: boolean }
 
 function approvedWindowPids(apps: RunningApp[], policy: Policy): number[] {
   if (policy.taskReleased) return []
   return apps.filter((app) => policy.grants.some((grant) => appMatches(grant.app, app))).map(({ pid }) => pid)
 }
 
-async function resolveWindowTarget(windowId: unknown, policy: Policy): Promise<WindowTarget> {
+function oneWindowCloseGrant(app: AppInfo) {
+  return { app: app.bundleId || app.name, level: "click" as const }
+}
+
+function canRequestWindowClose(app: AppInfo): boolean {
+  return !isSystemSettings(app) && decide("window_action", { action: "close" }, [app], { grants: [oneWindowCloseGrant(app)] }).ok
+}
+
+async function resolveWindowTarget(windowId: unknown, policy: Policy, close = false): Promise<WindowTarget> {
   const { apps } = await bridge.call<{ apps: RunningApp[] }>("list_apps")
-  const { pid, windowToken, focusedInApp, title } = await bridge.call<{
-    pid: number; windowToken?: string; focusedInApp?: boolean; title?: string
-  }>(
-    "window_target", { windowId, approvedPids: approvedWindowPids(apps, policy) },
-  )
-  const app = apps.find((app) => app.pid === pid)
+  type Binding = { pid: number; windowToken?: string; focusedInApp?: boolean; title?: string }
+  const approvedPids = approvedWindowPids(apps, policy)
+  let bound = await bridge.call<Binding>("window_target", { windowId, approvedPids })
+  const app = apps.find((app) => app.pid === bound.pid)
   if (!app) throw new Error("The window's app is not running or could not be verified. Use computer_list_windows again.")
-  return { app, token: windowToken, focusedInApp, title: shieldWindowTitle(title)?.replace(/\s+/g, " ") }
+  const oneWindowClose = close && !approvedPids.includes(app.pid) && canRequestWindowClose(app)
+  if (oneWindowClose) {
+    bound = await bridge.call<Binding>("window_target", { windowId, approvedPids, closeOnlyPid: app.pid })
+    if (bound.pid !== app.pid) throw new Error("The window's owner changed. Use computer_list_windows again.")
+  }
+  return { pid: app.pid, app, token: bound.windowToken, focusedInApp: bound.focusedInApp,
+    title: shieldWindowTitle(bound.title)?.replace(/\s+/g, " "), oneWindowClose }
 }
 
 /**
@@ -362,7 +382,8 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
     return app ? [app] : []
   }
   switch (method) {
-    case "ax_action": {
+    case "ax_action":
+    case "edit_text": {
       const owner = stateOwner(params)
       return owner ? [await appForPid(owner)] : []
     }
@@ -484,7 +505,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 /** A ref call without a stateId uses the latest observation (actions report a fresh one). */
-const REF_METHODS = new Set(["click_ref", "ax_action", "element_text"])
+const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "open_item_in_app"])
 function withLatestState(method: string, params: Record<string, unknown>): Record<string, unknown> {
   if (!REF_METHODS.has(method) || typeof params.stateId === "string") return params
   if (typeof params.ref !== "string" || !params.ref) {
@@ -605,11 +626,19 @@ async function guardedCallInner<T>(
   let windowTarget: WindowTarget | undefined
   let inputApp: AppInfo | undefined
   let typingInList = false
+  let anchor: ReturnType<typeof editAnchor>
   if (isGated(method)) {
     if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
-    if (windowInput && policy.grants.length) windowTarget = await resolveWindowTarget(params.windowId, policy)
+    if (windowInput && policy.grants.length) {
+      windowTarget = await resolveWindowTarget(params.windowId, policy, method === "window_action" && params.action === "close")
+      const expectedWindow = params.expectedWindow as { pid: number; title: string } | undefined
+      if (expectedWindow && (windowTarget.pid !== expectedWindow.pid || windowTarget.title !== expectedWindow.title)) {
+        throw new Error("The helper window changed since it was opened. Check the current window list.")
+      }
+    }
     const targets = windowInput ? (windowTarget ? [windowTarget.app] : []) : await targetsFor(method, params)
-    const decision = decide(method, params, targets, policy)
+    const access = windowTarget?.oneWindowClose ? { grants: [oneWindowCloseGrant(windowTarget.app)] } : policy
+    const decision = decide(method, params, targets, access)
     if (!decision.ok) {
       auditCore({
         kind: "deny",
@@ -623,6 +652,13 @@ async function guardedCallInner<T>(
     inputApp = targets.at(-1)
     if (windowInput && !windowTarget?.token) {
       throw new Error("The window could not be verified. Select a current window from computer_list_windows.")
+    }
+    if (method === "edit_text") {
+      anchor = editAnchor(rawStates.get(String(params.stateId)), String(params.ref), taskScope(policy.task, policy.targets, policy.clarifiedTargets))
+      if (!anchor) {
+        auditCore({ kind: "deny", reason: "edit_outside_task", method, sessionID: policy.sessionID })
+        throw new Error("Use a text ref in the specific document named in the user's request.")
+      }
     }
     signal?.throwIfAborted()
     const key = sessionKey(policy)
@@ -644,7 +680,7 @@ async function guardedCallInner<T>(
     requireCurrentTask(policy)
   }
   // Who approved the app this call reaches, for the audit receipt.
-  const approvedVia = inputApp
+  const approvedVia = windowTarget?.oneWindowClose ? "one_window_confirmation" : inputApp
     ? policy.grants.find((grant) => appMatches(grant.app, inputApp as AppInfo))?.approvedVia
     : undefined
 
@@ -698,14 +734,15 @@ async function guardedCallInner<T>(
     if (windowTarget) {
       nativeParams = { ...params, windowToken: windowTarget.token, requireFocusedWindow: isSystemSettings(windowTarget.app) }
       // Window changes can move, hide, or remove the elements and frames we last observed.
-      lastStateId = undefined
-      lastObservedPid = undefined
-      latestStateByPid.clear()
+      clearWorkingState()
+    } else if (method === "edit_text") {
+      nativeParams = { ...params, anchor }
     } else if (method === "press_key" || method === "open_item_in_app") {
       const { expectedItem: _untrusted, ...verifiedParams } = params
       nativeParams = expected ? { ...verifiedParams, expectedItem: expected } : verifiedParams
     }
-    const result = await bridge.call<T>(method, nativeParams)
+    const capture = method === "capture_display" || method === "capture_window" || method === "get_app_state" && params.includeScreenshot === true
+    const result = capture ? await captureWithTextPolicy<T>(method, nativeParams, policy) : await bridge.call<T>(method, nativeParams)
     if (method === "get_app_state" && params.scratch !== true) {
       const stateId = (result as { stateId?: unknown }).stateId
       const pid = pidParam(params, "pid")
@@ -722,12 +759,16 @@ async function guardedCallInner<T>(
         }
       }
     }
-    if (INPUT_METHODS.has(method)) lastAction = { method, params: scrubParams(params) }
-    if (typeof typed === "string" && typed.trim()) {
+    if (INPUT_METHODS.has(method)) {
+      lastAction = { method, params: scrubParams(params) }
+      if (isFinder(inputApp)) activePreview = undefined
+    }
+    const observed = result as { outcome?: string; verified?: boolean }
+    if (typeof typed === "string" && typed.trim() && observed.verified !== false) {
       typedTexts.add(typed.toLowerCase())
       if (typedTexts.size > 200) typedTexts.delete(typedTexts.values().next().value ?? "")
     }
-    const ok = !windowTarget || (result as { outcome?: string }).outcome !== "not_applied"
+    const ok = observed.outcome !== "not_applied" && observed.verified !== false && (method !== "edit_text" || observed.verified === true)
     watchdog.record(actionSignature(method, params), ok)
     auditCore({
       kind: "tool",
@@ -744,6 +785,35 @@ async function guardedCallInner<T>(
     auditCore({ kind: "error", method, message: error instanceof Error ? error.message : String(error) })
     throw error
   }
+}
+
+async function captureWithTextPolicy<T>(method: string, params: Record<string, unknown>, policy: Policy): Promise<T> {
+  // Raw batch parameters can never set the screenshot scope.
+  const { screenshotTextScope: _ignored, ...nativeParams } = params
+  const mode = screenshotTextMode()
+  const targets = taskScope(policy.task, policy.targets, policy.clarifiedTargets).targets
+  if (process.platform === "darwin" && modelScreenshot.getStore() && policy.sessionID && !policy.taskReleased &&
+      mode !== "none" && (mode === "all" || targets.length)) {
+    const { apps } = await bridge.call<{ apps: RunningApp[] }>("list_apps")
+    const approvedPids = apps.filter((app) => decide("activate_app", {}, [app], policy).ok).map(({ pid }) => pid)
+    if (approvedPids.length) nativeParams.screenshotTextScope = { mode, approvedPids, targets }
+  }
+  const { screenshotTextCandidates, ...result } = await bridge.call<{
+    screenshotTextCandidates?: Parameters<typeof safeScreenshotText>[0]; frame?: { frameId: string }; screenshot?: string
+  }>(method, nativeParams)
+  if (nativeParams.screenshotTextScope && result.frame?.frameId && screenshotTextCandidates) {
+    const safe = safeScreenshotText(screenshotTextCandidates)
+    requireCurrentTask(policy)
+    if (humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user's response.`)
+    const revealed = await bridge.call<{ screenshot: string }>("reveal_screenshot_text", {
+      frameId: result.frame.frameId, allow: safe.map(({ id }) => id),
+    }).catch(() => undefined)  // The original, fully masked frame is always safe to return.
+    requireCurrentTask(policy)
+    if (humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user's response.`)
+    if (revealed?.screenshot) return { ...result, screenshot: revealed.screenshot,
+      screenshotTextNotice: findingsText(scanText(safe.map(({ variants }) => variants[0]).join("\n"))) } as T
+  }
+  return result as T
 }
 
 // ---------------------------------------------------------------------------
@@ -834,7 +904,7 @@ function touchAllowed(label: string | undefined, role: string | undefined, scope
 async function guardListItems(method: string, params: Record<string, unknown>, policy: Policy, app?: AppInfo, expected?: ExpectedItem): Promise<true | void> {
   const scope = taskScope(policy.task, policy.targets, policy.clarifiedTargets)
   const refuse = (label: string | undefined) => refuseItem(label?.trim() ? "unnamed_list_item" : "selection_unverified", method, policy)
-  if (method === "click_ref" || method === "ax_action") {
+  if (method === "click_ref" || method === "ax_action" || method === "edit_text") {
     const info = refTarget(params)
     if (method === "ax_action" && params.action === "select_finder_row") {
       if (!isFinder(app) || info?.role !== "AXRow" || !info.inFinderFileList || !namesTarget(info.itemName, scope)) refuse(info?.itemName)
@@ -903,9 +973,12 @@ async function gateFacts(
 ): Promise<Omit<GateInput, "mode">> {
   let target: GateTarget | undefined
   let pid: number | undefined = pidParam(params, "targetPID")
-  if (method === "click_ref" || method === "ax_action") {
+  if (method === "click_ref" || method === "ax_action" || method === "edit_text") {
     const info = refTarget(params)
-    target = info?.role ? { role: info.role, subrole: info.subrole, text: info.text, ancestors: info.ancestors, enabled: info.enabled } : undefined
+    const node = method === "edit_text" ? rawStates.get(String(params.stateId))?.find(({ ref }) => ref === params.ref) : undefined
+    target = info?.role ? { role: info.role, subrole: info.subrole,
+      text: method === "edit_text" ? node?.title ?? String(node?.description ?? "") : info.text,
+      ancestors: info.ancestors, enabled: info.enabled } : undefined
     pid ??= stateOwner(params)
   } else if (method === "click" || method === "drag") {
     const x = method === "drag" ? params.x1 : params.x
@@ -918,7 +991,7 @@ async function gateFacts(
     target = toTarget(info)
     pid ??= info?.pid
   }
-  const facts: Omit<GateInput, "mode"> = { method, params, target }
+  const facts: Omit<GateInput, "mode"> = { method, params, target, oneWindowClose: windowTarget?.oneWindowClose }
   if (targets.some(isSystemSettings)) {
     facts.inSettings = true
     facts.settingsPage = windowTarget && !windowTarget.focusedInApp ? null : (await settingsPage()) ?? null
@@ -946,6 +1019,7 @@ function actionText(method: string, params: Record<string, unknown>): string {
 }
 
 function denyMessage(decision: GateDecision): string {
+  if (decision.reason === "secret_edit") return "Refused: targeted edits cannot change password or payment fields."
   if (decision.reason.startsWith("permission") || decision.reason.startsWith("settings_page") || decision.reason.startsWith("opens_permission")) {
     return PROTECTED_SETTINGS_MESSAGE
   }
@@ -1015,6 +1089,7 @@ async function gateAction(
     const label = caption ? ` "${caption}"` : ""
     const answer = await timedAskHuman(
       `The agent wants to ${actionText(method, params)}${label} in ${where}.\n` +
+        (windowTarget?.oneWindowClose ? "This only allows closing this window. It does not approve the app.\n" : "") +
         (decision.reversibility === "irreversible" ? "This may not be undoable.\n" : "") +
         "\nAllow this one action?",
       { yes: "Allow", no: "Deny" },
@@ -1044,10 +1119,11 @@ function failure(error: unknown) {
 
 async function resolvePid(appName?: string): Promise<number> {
   if (!appName) throw new Error("Provide either `pid` or `appName`.")
-  const result = await bridge.call<{ apps: Array<{ pid: number; name: string }> }>("list_apps")
-  const match = result.apps.find(
-    (app) => app.name.toLowerCase() === appName.toLowerCase(),
-  )
+  const result = await bridge.call<{ apps: RunningApp[] }>("list_apps")
+  const identifier = appName.toLowerCase()
+  const matches = result.apps.filter((app) => app.name.toLowerCase() === identifier || app.bundleId?.toLowerCase() === identifier)
+  if (matches.length > 1) throw new Error(`More than one app matches ${appName}. Choose its pid from computer_list_apps.`)
+  const match = matches[0]
   if (!match) throw new Error(`App not running or not found: ${appName}. Use computer_launch_app with its name or bundle ID if it is closed.`)
   return match.pid
 }
@@ -1141,10 +1217,12 @@ server.registerTool(
 type ObserveOptions = { maxDepth: number; maxNodes: number; includeScreenshot?: boolean; maxDimension?: number }
 type Observed = {
   stateId: string
+  frontmost: boolean
   tree: string
   findings: ReturnType<typeof scanText>
   view: TreeNode[]
   screenshot?: string
+  screenshotTextNotice?: string
   frame?: Record<string, unknown>
 }
 /** The latest observation of each app and the depth it used, for the change report after actions. */
@@ -1152,8 +1230,13 @@ const latestStateByPid = new Map<number, string>()
 let lastObservedPid: number | undefined
 const observeOptionsByPid = new Map<number, ObserveOptions>()
 
-/** A screenshot helps only when the app does not describe its screen: then the element list is
- *  (almost) empty. Otherwise the list is enough, and text in screenshots is blacked out anyway. */
+function clearWorkingState(pid?: number) {
+  lastStateId = undefined
+  lastObservedPid = pid
+  latestStateByPid.clear()
+}
+
+/** A screenshot helps when the app's structure is missing or controls need a visual cue. */
 const FEW_ELEMENTS = 8
 function describesItsScreen(view: TreeNode[]): boolean {
   return view.filter((node) => node.role && node.role !== "AXGroup" && node.role !== "AXUnknown").length >= FEW_ELEMENTS
@@ -1171,17 +1254,21 @@ function unnamedControls(view: TreeNode[]): number {
   ).length
 }
 
-async function bringForward(pid: number, settleMs: number): Promise<void> {
+async function bringForward(pid: number): Promise<boolean> {
   const front = await bridge.call<{ pid?: number }>("frontmost_app").catch(() => undefined)
-  if (!front?.pid || front.pid === pid) return
-  const activation = await insideWait.run(true, () => guardedCall<{ dryRun?: boolean }>("activate_app", { pid })).catch(() => undefined)
-  if (activation && !activation.dryRun) await sleep(settleMs)
+  if (front?.pid === pid) return true
+  const activated = await insideWait.run(true, () => guardedCall<{ focused?: boolean; dryRun?: boolean }>("activate_app", { pid })).catch(() => undefined)
+  if (!activated || activated.dryRun || activated.focused === false) return false
+  if (activated.focused === true) return true
+  // Older or portable providers may not return a verified focus flag.
+  return (await bridge.call<{ pid?: number }>("frontmost_app")).pid === pid
 }
 
 /** Keys and typing go to the app the agent works in. When the user clicked into another app
  *  (for example the terminal, to answer a question), bring the working app back first. */
 async function backToWorkingApp(targetPID?: number): Promise<void> {
-  if (!targetPID && lastObservedPid) await bringForward(lastObservedPid, 150)
+  if (targetPID || !lastObservedPid || loadPolicy().dryRun) return
+  if (!(await bringForward(lastObservedPid))) throw new Error("The working app did not come to the front. Use computer_focus before typing or pressing a key.")
 }
 
 /** No app given: the app observed last, else the app in front. */
@@ -1195,15 +1282,18 @@ async function defaultPid(): Promise<number> {
 async function observeApp(pid: number, appName: string | undefined, options: ObserveOptions): Promise<Observed> {
   // A background window's AX tree can disagree with what is drawn. Bring the
   // target forward before capturing it so refs and the visible window match.
-  await bringForward(pid, 120)
-  const result = await guardedCall<{
+  const frontmost = await bringForward(pid)
+  const includeScreenshot = options.includeScreenshot && frontmost
+  const getState = () => guardedCall<{
     stateId: string
     nodes: TreeNode[]
     roots: string[]
     focusedRoot?: string
     screenshot?: string
+    screenshotTextNotice?: string
     frame?: Record<string, unknown>
-  }>("get_app_state", { pid, ...options })
+  }>("get_app_state", { pid, ...options, includeScreenshot })
+  const result = includeScreenshot ? await modelScreenshot.run(true, getState) : await getState()
 
   const appList = await bridge.call<{
     apps: Array<{ pid: number; name: string; bundleId?: string; version?: string }>
@@ -1240,7 +1330,8 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
   latestStateByPid.set(pid, result.stateId)
   lastObservedPid = pid
   observeOptionsByPid.set(pid, { maxDepth: options.maxDepth, maxNodes: options.maxNodes })
-  return { stateId: result.stateId, tree, findings, view, screenshot: result.screenshot, frame: result.frame }
+  return { stateId: result.stateId, frontmost, tree, findings, view, screenshot: result.screenshot,
+    screenshotTextNotice: result.screenshotTextNotice, frame: result.frame }
 }
 
 server.registerTool(
@@ -1266,12 +1357,14 @@ server.registerTool(
       // name and can only be told apart by sight. Text in it is blacked out.
       const unnamed = unnamedControls(observed.view)
       const needPicture = !describesItsScreen(observed.view) || unnamed >= UNNAMED_FOR_PICTURE
-      if (needPicture) {
+      if (!observed.frontmost) {
+        note = "\n(This app is in the background. Use computer_focus before working in it.)"
+      } else if (needPicture) {
         // The same look, with a picture: not a second step.
         observed = await insideWait.run(true, () =>
           observeApp(resolved, appName, { maxDepth, maxNodes, includeScreenshot: true, maxDimension: maxDimension ?? 1400 }),
         )
-        if (unnamed >= UNNAMED_FOR_PICTURE) note = `\n(screenshot attached: ${unnamed} controls have no name; tell them apart by sight, then use their refs)`
+        if (observed.screenshot && unnamed >= UNNAMED_FOR_PICTURE) note = `\n(screenshot attached: ${unnamed} controls have no name; tell them apart by sight, then use their refs)`
       } else if (includeScreenshot) {
         note = "\n(no screenshot: every control above has a name, so work from those refs)"
       }
@@ -1280,7 +1373,7 @@ server.registerTool(
       ]
       if (observed.screenshot) {
         content.push({ type: "image", data: observed.screenshot, mimeType: "image/png" })
-        content.push({ type: "text", text: `frame: ${JSON.stringify(observed.frame)}` })
+        content.push({ type: "text", text: `frame: ${JSON.stringify(observed.frame)}${observed.screenshotTextNotice ? `\n${observed.screenshotTextNotice}` : ""}` })
       }
       return { content }
     } catch (error) {
@@ -1369,11 +1462,13 @@ server.registerTool(
   },
   async ({ maxDimension, displayId, scanForInjection }) => {
     try {
-      const result = await guardedCall<{ screenshot: string; frame: { frameId: string } & Record<string, unknown> }>(
+      const result = await modelScreenshot.run(true, () => guardedCall<{
+        screenshot: string; frame: { frameId: string } & Record<string, unknown>; screenshotTextNotice?: string
+      }>(
         "capture_display",
         { maxDimension, displayId },
-      )
-      let warning = ""
+      ))
+      let warning = result.screenshotTextNotice ?? ""
       if (scanForInjection) {
         const ocr = await guardedCall<{ text: string[] }>("ocr", { frameId: result.frame.frameId })
         const app = currentApp()
@@ -1382,7 +1477,7 @@ server.registerTool(
         }
         const findings = scanText(ocr.text.join("\n"))
         if (findings.length) auditCore({ kind: "injection", source: "ocr", findings })
-        warning = findingsText(findings)
+        warning = findingsText(findings) || warning
       }
       const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
         { type: "text", text: `frame: ${JSON.stringify(result.frame)}${warning ? `\n${warning}` : ""}` },
@@ -1399,20 +1494,22 @@ server.registerTool(
   "computer_ax_action",
   {
     description:
-      "Act on an element by ref: press it, or set a field's value. To press a control by its name, computer_press is simpler.",
+      "Act on an element by ref. Use computer_edit_text for a partial edit. Replacing a nonempty text area with set_value requires replaceEntireText: true and is checked after the edit. To press a control by name use computer_press.",
     inputSchema: {
       stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
       ref: z.string().describe("Element id from the latest screen, e.g. e12."),
       action: z.enum(["press", "set_value", "confirm"]).describe("press a control, set_value of a field (pass value), or confirm."),
       value: z.string().optional(),
+      replaceEntireText: z.boolean().optional().describe("Only when the user intends to replace all existing text in a text area."),
       submit: z.boolean().optional().describe(SUBMIT_HELP),
       then: z.string().optional().describe(THEN_HELP),
     },
   },
-  async ({ stateId, ref, action, value, submit, then }) => {
+  async ({ stateId, ref, action, value, replaceEntireText, submit, then }) => {
     try {
-      const params = { stateId, ref, action, value }
+      const params = { stateId, ref, action, value, replaceEntireText }
       const result = await guardedCall<Record<string, unknown>>("ax_action", params)
+      if (result.verified === false) return { ...withBudget(result), isError: true }
       const key = then ?? (submit ? "return" : undefined)
       if (key && action === "set_value") {
         await pressAfter(key, stateOwner(params))
@@ -1424,6 +1521,25 @@ server.registerTool(
     }
   },
 )
+
+if (process.platform === "darwin") server.registerTool("computer_edit_text", {
+  description: "Replace exact text in one editable field of the named frontmost document, preserving the surrounding text and formatting. Defaults to exactly one match. For a deliberate bulk edit in this field, provide the expected match count. Does not save the document.",
+  inputSchema: z.strictObject({
+    stateId: z.string().optional(),
+    ref: z.string().min(1).describe("Text field ref from computer_observe."),
+    find: z.string().min(1).max(100_000),
+    replace: z.string().max(100_000),
+    expectedMatches: z.number().int().min(1).max(1000).default(1),
+  }).refine(({ find, replace }) => find !== replace, { message: "Find and replacement text must differ." }),
+}, async (params, { signal }) => {
+  try {
+    const result = await guardedCallOnce<{ verified?: boolean; dryRun?: boolean }>("edit_text", params, undefined, signal)
+    if (!result.dryRun && !result.verified) return { ...withBudget(result), isError: true }
+    return withChanges(result, params)
+  } catch (error) {
+    return failure(error)
+  }
+})
 
 server.registerTool(
   "computer_click",
@@ -2087,7 +2203,13 @@ const windowStateSchema = z.object({
   x: z.number().optional(), y: z.number().optional(),
   width: z.number().optional(), height: z.number().optional(),
 })
-const windowListSchema = z.object({ windows: z.array(windowStateSchema.extend({ owner: z.string(), title: z.string() })) })
+const windowEntrySchema = windowStateSchema.extend({ owner: z.string(), title: z.string() })
+const windowListSchema = z.object({ windows: z.array(windowEntrySchema.extend({
+  actionable: z.boolean().describe("Whether the window has matched controls and app-level access. The live safety gate still checks each action."),
+  closeAccess: z.enum(["available", "confirmation_required", "unavailable"])
+    .describe("confirmation_required means this exact window can be requested without approving the app."),
+})) })
+const nativeWindowListSchema = z.object({ windows: z.array(windowEntrySchema.extend({ accessible: z.boolean().optional(), canClose: z.boolean().optional() })) })
 const windowIdSchema = z.number().int().positive().max(0xffffffff).describe("ID of the exact window from computer_list_windows.")
 const windowOutcomeSchema = z.object({
   outcome: z.enum(["applied", "unchanged", "adjusted", "closed", "needs_user", "not_applied", "dry_run"])
@@ -2104,7 +2226,7 @@ server.registerTool(
   "computer_list_windows",
   {
     title: "List desktop windows",
-    description: "List on-screen windows and, on macOS, minimized or full-screen windows of approved apps. Returns IDs, owners, titles, display IDs, window states, and bounds in global top-left points. Use a returned windowId for window actions.",
+    description: "List desktop windows, including minimized or full-screen windows of approved macOS apps. Check actionable and closeAccess before choosing a window ID.",
     inputSchema: z.strictObject({ pid: z.number().int().positive().optional().describe("Only list windows of this process ID from computer_list_apps.") }),
     outputSchema: windowListSchema,
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -2112,14 +2234,23 @@ server.registerTool(
   async ({ pid }) => {
     try {
       const policy = loadPolicy()
-      const approvedPids = process.platform === "darwin" && policy.grants.length
-        ? approvedWindowPids((await bridge.call<{ apps: RunningApp[] }>("list_apps")).apps, policy)
-        : []
-      const params = process.platform === "darwin" ? { includeState: true, approvedPids, pid } : {}
-      const data = windowListSchema.parse(await bridge.call("list_windows", params))
-      data.windows = data.windows.filter((window) => pid === undefined || window.pid === pid).map((window) => ({
-        ...window, title: shieldWindowTitle(window.title) ?? "", owner: maskSecrets(window.owner),
-      }))
+      const apps = process.platform === "darwin" && policy.grants.length && !policy.taskReleased
+        ? (await bridge.call<{ apps: RunningApp[] }>("list_apps")).apps : []
+      const approvedPids = approvedWindowPids(apps, policy)
+      const closeOnlyPids = apps.filter((app) => !approvedPids.includes(app.pid) && canRequestWindowClose(app)).map(({ pid }) => pid)
+      const params = process.platform === "darwin" ? { includeState: true, approvedPids, closeOnlyPids, pid } : {}
+      const listed = nativeWindowListSchema.parse(await bridge.call("list_windows", params))
+      const windows = listed.windows.filter((window) => pid === undefined || window.pid === pid).map(({ accessible, canClose, ...window }) => {
+        const app = apps.find(({ pid }) => pid === window.pid)
+        const canAct = (action: string) => !!app && accessible === true && decide("window_action", { action }, [app], policy).ok
+        const approved = approvedPids.includes(window.pid)
+        const closable = canClose === true && canAct("close")
+        const canRequest = canClose === true && !approved && closeOnlyPids.includes(window.pid)
+        return { ...window, title: shieldWindowTitle(window.title) ?? "", owner: maskSecrets(window.owner),
+          actionable: closable || canAct("focus") || canAct("minimize"),
+          closeAccess: closable ? "available" : canRequest ? "confirmation_required" : "unavailable" }
+      })
+      const data = windowListSchema.parse({ windows })
       return { ...text(data), structuredContent: data }
     } catch (error) {
       return failure(error)
@@ -2127,15 +2258,31 @@ server.registerTool(
   },
 )
 
+async function applyWindow(method: string, params: { windowId: number } & Record<string, unknown>, signal: AbortSignal) {
+  const output = await guardedCallOnce<z.input<typeof windowOutcomeSchema> | { dryRun: true }>(method, params, undefined, signal)
+  const result = windowResultSchema.parse({
+    ...("dryRun" in output ? { outcome: "dry_run", window: null, message: "Dry run: no window changes were made." } : output),
+    windowId: params.windowId,
+    budgetLeft: sessionBudget.remaining,
+  })
+  if (result.message) result.message = maskSecrets(result.message)
+  if (params.action === "focus" && result.outcome !== "dry_run") {
+    if (result.window?.focused && result.window.windowId === params.windowId) clearWorkingState(result.window.pid)
+    else if (result.outcome !== "not_applied") {
+      result.outcome = "not_applied"
+      result.message = "The requested window was not verified in front."
+    }
+  }
+  if (result.outcome === "closed") {
+    const tracked = taskOpenedWindows.get(params.windowId)
+    if (tracked) tracked.closed = true
+  }
+  return result
+}
+
 async function runWindowTool(method: string, params: { windowId: number } & Record<string, unknown>, signal: AbortSignal) {
   try {
-    const output = await guardedCallOnce<z.input<typeof windowOutcomeSchema> | { dryRun: true }>(method, params, undefined, signal)
-    const result = windowResultSchema.parse({
-      ...("dryRun" in output ? { outcome: "dry_run", window: null, message: "Dry run: no window changes were made." } : output),
-      windowId: params.windowId,
-      budgetLeft: sessionBudget.remaining,
-    })
-    if (result.message) result.message = maskSecrets(result.message)
+    const result = await applyWindow(method, params, signal)
     return { ...text(result), structuredContent: result, ...(result.outcome === "not_applied" ? { isError: true } : {}) }
   } catch (error) {
     return failure(error)
@@ -2145,7 +2292,7 @@ async function runWindowTool(method: string, params: { windowId: number } & Reco
 if (process.platform === "darwin") {
   server.registerTool("computer_window_action", {
     title: "Manage one window",
-    description: "Focus, minimize, restore, maximize, enter or exit full screen, or close one approved macOS window by ID. Maximize fills the usable display. Restore unminimizes or restores the saved pre-maximize bounds when available. Close may ask for confirmation; needs_user means wait for the user to resolve the dialog. Returns the observed window state.",
+    description: "Manage a macOS window by ID. Use computer_focus to bring it forward. For an unapproved window marked confirmation_required, Close requests one-time approval to close just that window. needs_user means wait for the user to resolve the dialog.",
     inputSchema: z.strictObject({
       windowId: windowIdSchema,
       action: z.enum(["focus", "minimize", "restore", "maximize", "enter_full_screen", "exit_full_screen", "close"]),
@@ -2195,13 +2342,15 @@ server.registerTool(
   },
   async ({ windowId, maxDimension }) => {
     try {
-      const result = await guardedCall<{ screenshot: string; frame: Record<string, unknown> }>(
+      const result = await modelScreenshot.run(true, () => guardedCall<{
+        screenshot: string; frame: Record<string, unknown>; screenshotTextNotice?: string
+      }>(
         "capture_window",
         { windowId, maxDimension },
-      )
+      ))
       return {
         content: [
-          { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}` },
+          { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}${result.screenshotTextNotice ? `\n${result.screenshotTextNotice}` : ""}` },
           { type: "image" as const, data: result.screenshot, mimeType: "image/png" },
         ],
       }
@@ -2257,6 +2406,7 @@ server.registerTool(
     try {
       const id = identifier ?? name ?? appName
       if (!id) throw new Error("Pass the app's name, e.g. { identifier: \"Notes\" }.")
+      const existing = await knownWindowIds()
       let launched: Record<string, unknown>
       try {
         launched = await guardedCall<Record<string, unknown>>("launch_app", { identifier: id })
@@ -2282,7 +2432,18 @@ server.registerTool(
             seen = await insideWait.run(true, () => observeApp(running.pid, running.name, { maxDepth: 10, maxNodes: 400 }))
             if (describesItsScreen(seen.view)) break
           }
-          if (seen) return text(`${JSON.stringify({ ...launched, pid: running.pid })}\nstateId: ${seen.stateId}\n${seen.tree}${findingsText(seen.findings)}`)
+          if (seen) {
+            let openedWindowId: number | undefined
+            if (seen.frontmost && existing && !launched.dryRun) {
+              const listed = await bridge.call<{ windows: ItemWindow[] }>("list_windows", { includeState: true, approvedPids: [running.pid], pid: running.pid }).catch(() => undefined)
+              const window = listed?.windows.find(({ pid, focused }) => pid === running.pid && focused === true)
+              if (window?.windowId && !existing.has(window.windowId)) {
+                rememberOpenedWindow(window, existing)
+                if (taskOpenedWindows.has(window.windowId)) openedWindowId = window.windowId
+              }
+            }
+            return text(`${JSON.stringify({ ...launched, pid: running.pid, openedWindowId })}\nstateId: ${seen.stateId}\n${seen.tree}${findingsText(seen.findings)}`)
+          }
         }
       } catch {
         // The launch worked; the first look is only a shortcut.
@@ -2297,17 +2458,47 @@ server.registerTool(
 server.registerTool(
   "computer_activate_window",
   {
-    description: "Bring an app's window to the front by pid.",
+    description: "Bring an approved app forward by pid and check it is frontmost. Use computer_focus to name an app or exact window.",
     inputSchema: { pid: z.number().int() },
   },
-  async ({ pid }) => {
-    try {
-      return text(await guardedCall("activate_app", { pid }))
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  ({ pid }, { signal }) => focusTool(pid, signal),
 )
+
+async function focusApp(pid: number, signal: AbortSignal) {
+  const result = await guardedCallOnce<{ dryRun?: boolean; outcome?: string; focused?: boolean; windowId?: number }>("activate_app", { pid }, undefined, signal)
+  if (result.dryRun) return { outcome: "dry_run", pid, activated: false, focused: false, dryRun: true }
+  const front = await bridge.call<{ pid?: number }>("frontmost_app")
+  const focused = front.pid === pid && result.focused !== false
+  clearWorkingState(focused ? pid : undefined)
+  return { outcome: focused ? result.outcome ?? "applied" : "not_applied", pid, activated: focused, focused,
+    ...(focused && result.windowId ? { windowId: result.windowId } : {}),
+    ...(!focused ? { message: "The requested app did not become frontmost. Check for a dialog or let the user switch to it." } : {}) }
+}
+
+async function focusTool(pid: number, signal: AbortSignal) {
+  try {
+    const result = await focusApp(pid, signal)
+    return { ...withBudget(result), ...(result.outcome === "not_applied" ? { isError: true } : {}) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+server.registerTool("computer_focus", {
+  description: "Bring one approved running app or exact macOS window to the front and verify focus in the same call. Pass exactly one selector.",
+  inputSchema: z.strictObject({ windowId: windowIdSchema.optional(), appName: z.string().min(1).optional(), pid: z.number().int().positive().optional() })
+    .refine(({ windowId, appName, pid }) => [windowId, appName, pid].filter((value) => value !== undefined).length === 1, { message: "Specify exactly one of windowId, appName, or pid." }),
+}, async ({ windowId, appName, pid }, { signal }) => {
+  if (windowId !== undefined) {
+    if (process.platform !== "darwin") return failure("Focusing an exact window ID requires macOS. Pass an appName or pid.")
+    return runWindowTool("window_action", { windowId, action: "focus" }, signal)
+  }
+  try {
+    return await focusTool(pid ?? await resolvePid(appName), signal)
+  } catch (error) {
+    return failure(error)
+  }
+})
 
 const READ_CHUNK = 2000
 
@@ -2418,8 +2609,66 @@ async function namedListItem(name: string, targetPID: number, appName?: string) 
   return { policy, app, finder, stateId, item: match.item, label: match.label }
 }
 
+type ItemMode = "edit" | "default" | "preview"
+type ItemWindow = { pid: number; windowId?: number; title?: string; owner?: string; focused: true }
+
+async function knownWindowIds(): Promise<Set<number> | undefined> {
+  if (process.platform !== "darwin") return undefined
+  const result = await bridge.call<{ windowIds: number[] }>("window_ids").catch(() => undefined)
+  return result ? new Set(result.windowIds) : undefined
+}
+
+function rememberOpenedWindow(window: ItemWindow, existing?: Set<number>) {
+  if (existing && window.windowId && window.title && !existing.has(window.windowId)) {
+    const title = shieldWindowTitle(window.title)?.replace(/\s+/g, " ")
+    if (title) taskOpenedWindows.set(window.windowId, { pid: window.pid, title })
+  }
+}
+
+async function findOpenWindow(policy: Policy, name: string, mode: ItemMode, pid?: number, fileURL?: string): Promise<ItemWindow | undefined> {
+  requireCurrentTask(policy)
+  if (humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user before verifying the result.`)
+  const owner = pid ?? (await bridge.call<{ pid?: number }>("frontmost_app")).pid
+  if (!owner) return undefined
+  const app = await appForPid(owner)
+  const inspect = loadPolicy().grants.some((grant) => appMatches(grant.app, app))
+  requireCurrentTask(policy)
+  const result = await bridge.call<Partial<ItemWindow>>("item_window", { name, mode, pid: owner, fileURL, inspect })
+  requireCurrentTask(policy)
+  if (result.focused !== true || result.pid !== owner) return undefined
+  return { ...result, pid: owner, focused: true, owner: maskSecrets(result.owner ?? ""), title: shieldWindowTitle(result.title) }
+}
+
+async function waitForOpenWindow(policy: Policy, name: string, mode: ItemMode, timeoutMs: number, pid?: number, fileURL?: string, signal?: AbortSignal) {
+  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 30_000)
+  do {
+    signal?.throwIfAborted()
+    const result = await findOpenWindow(policy, name, mode, pid, fileURL)
+    if (result) return result
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return undefined
+    await sleep(Math.min(150, remaining))
+  } while (true)
+}
+
+async function selectNamedItem(targetPID: number, named: Awaited<ReturnType<typeof namedListItem>>, selection: Awaited<ReturnType<typeof readSelection>>) {
+  const { policy, finder, stateId, item } = named
+  if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", "press_key", policy)
+  if (selection.items?.[0]?.matchesRef) return
+  requireCurrentTask(policy)
+  if (finder && item.role === "AXRow" && refTarget({ stateId, ref: item.ref })?.inFinderFileList) {
+    await guardedCall("ax_action", { stateId, ref: item.ref, action: "select_finder_row" })
+  } else {
+    // Clicking an already-selected file can enter Rename instead of selecting it.
+    if (!selection.items && item.selected === true) refuseItem("selection_unverified", "press_key", policy)
+    await guardedCall("click_ref", { stateId, ref: item.ref, targetPID, button: "left", count: 1 })
+    await sleep(100)
+  }
+}
+
 async function openNamedItem(name: string, targetPID: number, appName?: string) {
-  const { policy, app, finder, stateId, item, label } = await namedListItem(name, targetPID, appName)
+  const named = await namedListItem(name, targetPID, appName)
+  const { policy, app, finder, stateId, item, label } = named
   const method = "press_key"
   const openParams = { key: "cmd+o", targetPID }
   if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
@@ -2437,25 +2686,20 @@ async function openNamedItem(name: string, targetPID: number, appName?: string) 
   }
 
   try {
-    if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", method, policy)
-    if (!selection.items?.[0]?.matchesRef) {
-      requireCurrentTask(policy)
-      if (finder && item.role === "AXRow" && refTarget(expected)?.inFinderFileList) {
-        await guardedCall("ax_action", { stateId, ref: item.ref, action: "select_finder_row" })
-      } else {
-        // A click on a selected name may start Rename if the app cannot confirm focus.
-        if (!selection.items && item.selected === true) refuseItem("selection_unverified", method, policy)
-        await guardedCall("click_ref", { stateId, ref: item.ref, targetPID, button: "left", count: 1 })
-        await sleep(100)
-      }
-    }
+    await selectNamedItem(targetPID, named, selection)
+    const existing = finder ? await knownWindowIds() : undefined
     requireCurrentTask(policy)
     const sent = await guardedCall<Record<string, unknown>>(method, openParams, expected)
     if (sent.key !== openParams.key) return withBudget(sent)
     failedOpens.delete(key)
-    // Open may have switched to another app. Do not pull the source app back to
-    // the front or infer that the destination opened from a posted key alone.
-    return withBudget({ ...sent, openSent: { name: label } })
+    // Keep the existing Open receipt even if the system default takes too long to verify.
+    const window = existing ? await waitForOpenWindow(policy, label, "default", 1200) : undefined
+    if (window) {
+      rememberOpenedWindow(window, existing)
+      const owner = await appForPid(window.pid)
+      if (policy.grants.some((grant) => appMatches(grant.app, owner))) clearWorkingState(window.pid)
+    }
+    return withBudget({ ...sent, openSent: { name: label }, ...(window ? { window } : {}) })
   } catch (error) {
     const reason = error instanceof ItemGuardError ? error.reason
       : error instanceof Error ? error.message.split(":", 1)[0] : undefined
@@ -2530,6 +2774,71 @@ server.registerTool(
   },
 )
 
+async function openItemInApp(name: string, mode: ItemMode, appName: string | undefined, sourcePID: number, timeoutMs: number, signal: AbortSignal) {
+  const start = loadPolicy()
+  if (mode === "preview") {
+    const app = await appForPid(sourcePID)
+    if (!isFinder(app)) throw new Error("Preview the named file from its folder in Finder.")
+    const access = decide("open_item_in_app", {}, [app], start)
+    if (!access.ok) throw new Error(access.message)
+    if (!namesTarget(name, taskScope(start.task, start.targets, start.clarifiedTargets))) refuseItem("unnamed_list_item", "open_item_in_app", start)
+    if (!start.dryRun && !(await bringForward(sourcePID))) throw new Error("Finder did not become frontmost. Focus the Finder folder before previewing.")
+    const previous = activePreview
+    if (!start.dryRun && previous?.pid === sourcePID && matchesItemName(previous.name, name)) {
+      const alreadyOpen = await findOpenWindow(start, previous.name, mode, sourcePID, previous.fileURL)
+      if (alreadyOpen?.windowId === previous.windowId) {
+        clearWorkingState(sourcePID)
+        return { opened: true, verified: true, name: previous.name, mode, app: "Quick Look", window: alreadyOpen }
+      }
+    }
+  }
+  const named = await namedListItem(name, sourcePID)
+  const { policy, stateId, item, label } = named
+  requireCurrentTask(start)
+  const identifier = mode === "preview" ? undefined : appName ?? (mode === "edit" ? "TextEdit" : undefined)
+  const expected = { stateId, ref: item.ref, name: label }
+  await selectNamedItem(sourcePID, named, await readSelection(sourcePID, expected))
+  const params = { stateId, ref: item.ref, targetPID: sourcePID, name: label, mode, ...(identifier ? { appName: identifier } : {}) }
+  const existing = mode !== "preview" && !policy.dryRun ? await knownWindowIds() : undefined
+  type OpenReceipt = { opened?: boolean; dryRun?: boolean; app?: string; pid?: number; fileURL?: string; dispatchedVia?: string }
+  let opened: OpenReceipt
+  requireCurrentTask(policy)
+  try {
+    opened = await guardedCallOnce("open_item_in_app", params, expected, signal)
+  } catch (error) {
+    if (!identifier || !/not approved/.test(error instanceof Error ? error.message : String(error))) throw error
+    if (!(await approveAppForSession(identifier))) throw error
+    opened = await guardedCallOnce("open_item_in_app", params, expected, signal)
+  }
+  if (opened.dryRun) return { dryRun: true, opened: false, verified: false }
+  if (!opened.opened) throw new Error("The open request was not dispatched.")
+
+  const destination = mode === "preview" ? sourcePID : opened.pid
+  const menuPreview = mode === "preview" && opened.dispatchedVia === "finder_quick_look_menu"
+  const wait = Math.min(Math.max(timeoutMs, 0), 30_000)
+  const deadline = Date.now() + wait
+  let window = await waitForOpenWindow(policy, label, mode, menuPreview ? Math.min(wait, 800) : wait, destination, opened.fileURL, signal)
+  if (!window && menuPreview && Date.now() < deadline) {
+    requireCurrentTask(policy)
+    // The native fallback rechecks this exact ref and sends Space only if no panel is already open.
+    const fallback = await guardedCallOnce<OpenReceipt>("open_item_in_app", {
+      ...params, quickLookSpace: true, expectedFileURL: opened.fileURL,
+    }, expected, signal)
+    if (!fallback.opened) throw new Error("The Quick Look fallback was not dispatched.")
+    opened = { ...opened, ...fallback }
+    window = await waitForOpenWindow(policy, label, mode, deadline - Date.now(), destination, opened.fileURL, signal)
+  }
+  if (!window) {
+    throw new Error(`The ${mode === "preview" ? "Quick Look" : "Open"} request was sent, but the named result was not verified in front. Check the current window or any dialog before retrying.`)
+  }
+  if (mode !== "preview") rememberOpenedWindow(window, existing)
+  else if (window.windowId) activePreview = { pid: sourcePID, name: label, windowId: window.windowId, fileURL: opened.fileURL }
+  const owner = await appForPid(window.pid)
+  if (loadPolicy().grants.some((grant) => appMatches(grant.app, owner))) clearWorkingState(window.pid)
+  return { opened: true, verified: true, name: label, mode, app: opened.app ?? window.owner, window,
+    ...(opened.dispatchedVia ? { dispatchedVia: opened.dispatchedVia } : {}) }
+}
+
 server.registerTool(
   "computer_click_ref",
   {
@@ -2558,7 +2867,7 @@ server.registerTool(
   "computer_open_item",
   {
     description:
-      "Open a uniquely named file or list item in a chosen app. Use mode 'edit' to open its source in a text editor, 'preview' for Quick Look, or 'default' for the system handler. Pass appName to choose another app. Verifies the item's live selection before opening and waits for the destination window.",
+      "Open a uniquely named file from its Finder folder. Use 'edit' for TextEdit, 'preview' for Finder Quick Look, or 'default' for the user's usual app. For edit/default, appName chooses another app. Success requires the named result window to be verified in front.",
     inputSchema: {
       name: z.string().describe("The exact filename or item name the user gave."),
       mode: z.enum(["edit", "preview", "default"]).default("default"),
@@ -2567,67 +2876,121 @@ server.registerTool(
       timeoutMs: z.number().int().default(5000).describe("How long to wait for the destination window."),
     },
   },
-  async ({ name, mode, appName, pid, timeoutMs }) => {
+  async ({ name, mode, appName, pid, timeoutMs }, { signal }) => {
     try {
-      return await asOneStep(async () => {
-        const sourcePID = pid ?? (appName ? undefined : lastObservedPid)
-        if (!sourcePID) throw new Error("Observe the Finder window holding the item first, or pass its pid.")
-        const { policy, finder, stateId, item, label } = await namedListItem(name, sourcePID, appName)
-        if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
-        const identifier = appName ?? (mode === "edit" ? "TextEdit" : undefined)
-
-        const expected = { stateId, ref: item.ref, name: label }
-        const selection = await readSelection(sourcePID, expected)
-        if (selection.tooMany || (selection.items?.length ?? 0) > 1) refuseItem("selection_ambiguous", "press_key", policy)
-        if (!selection.items?.[0]?.matchesRef) {
-          requireCurrentTask(policy)
-          if (finder && item.role === "AXRow" && refTarget(expected)?.inFinderFileList) {
-            await guardedCall("ax_action", { stateId, ref: item.ref, action: "select_finder_row" })
-          } else {
-            await guardedCall("click_ref", { stateId, ref: item.ref, targetPID: sourcePID, button: "left", count: 1 })
-            await sleep(100)
-          }
-        }
-
-        const nativeParams = {
-          stateId, ref: item.ref, targetPID: sourcePID, name: label, mode,
-          ...(identifier ? { appName: identifier } : {}),
-        }
-        let opened: Record<string, unknown>
-        try {
-          opened = await guardedCall("open_item_in_app", nativeParams, expected)
-        } catch (error) {
-          if (!identifier || !/not approved/.test(error instanceof Error ? error.message : String(error))) throw error
-          if (!(await approveAppForSession(identifier))) throw error
-          opened = await guardedCall("open_item_in_app", nativeParams, expected)
-        }
-
-        const stem = label.replace(/\.[^.]+$/, "")
-        const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 30_000)
-        let found: { windowId?: number; owner?: string; title?: string } | undefined
-        while (Date.now() < deadline) {
-          const listed = await insideWait.run(true, () => guardedCall<{
-            windows: Array<{ windowId?: number; owner?: string; title?: string }>
-          }>("list_windows"))
-          found = listed.windows.find((window) => {
-            const title = window.title ?? ""
-            if (mode === "preview" && (title.toLowerCase().includes("quick look") || title.includes(label))) return true
-            if (title.includes(label) || title.includes(stem)) return true
-            return !!identifier && window.owner?.toLowerCase().includes(identifier.toLowerCase().split(".").pop() ?? "")
-          })
-          if (found) break
-          await sleep(200)
-        }
-        return withBudget({
-          opened: true, name: label, mode, app: opened.app ?? null,
-          window: found ? { windowId: found.windowId, owner: maskSecrets(found.owner ?? ""), title: shieldWindowTitle(found.title) } : null,
-        })
-      })
+      const source = pid ?? await resolvePid("Finder")
+      return await asOneStep(async () => withBudget(await openItemInApp(name, mode, appName, source, timeoutMs, signal)))
     } catch (error) {
       return failure(error)
     }
   },
 )
+
+const documentCheck = z.strictObject({
+  windowId: windowIdSchema,
+  name: z.string().min(1).describe("Exact name of the document from the user's request."),
+  includes: z.array(z.string().min(1).max(2000)).max(12).default([]).describe("Exact text to verify in the document."),
+  requireSaved: z.boolean().default(true).describe("Require the app to confirm the document is saved."),
+})
+
+async function verifyDocument(document: z.output<typeof documentCheck>, policy: Policy) {
+  if (!namesTarget(document.name, taskScope(policy.task, policy.targets, policy.clarifiedTargets))) {
+    throw new Error("Only a document named in the user's request may be verified.")
+  }
+  const { app, token } = await resolveWindowTarget(document.windowId, policy)
+  if (!token) throw new Error("The document must be open in an approved app with an accessible window.")
+  const access = decide("activate_app", {}, [app], policy)
+  if (!access.ok) throw new Error(access.message)
+  requireCurrentTask(policy)
+  const result = await bridge.call<{ saved: boolean | null; matches: boolean[] }>("document_status", {
+    windowId: document.windowId, windowToken: token, name: document.name, includes: document.includes,
+  })
+  requireCurrentTask(policy)
+  const textMatched = result.matches.length === document.includes.length && result.matches.every(Boolean)
+  const verified = textMatched && (!document.requireSaved || result.saved === true)
+  auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, verified, sessionID: policy.sessionID })
+  return { name: document.name, saved: result.saved, textMatched, verified }
+}
+
+if (process.platform === "darwin") server.registerTool("computer_finish_task", {
+  description: "Verify a named document if provided, close only the task-opened helper windows you explicitly list, then leave the exact result window or named Quick Look preview in front. Release screen control separately once this succeeds.",
+  inputSchema: z.strictObject({
+    windowId: windowIdSchema.optional().describe("Final window to leave in front."),
+    preview: z.strictObject({ name: z.string().min(1), pid: z.number().int().positive().optional() }).optional()
+      .describe("Instead of windowId, leave this named file in Finder Quick Look."),
+    helperWindowIds: z.array(windowIdSchema).max(12).default([]).describe("Only windows that Open or Launch created for this task and can safely close. Never pass the result or a window the user already had open."),
+    document: documentCheck.optional(),
+  }).refine(({ windowId, preview }) => (windowId === undefined) !== (preview === undefined), { message: "Specify either windowId or preview." }),
+}, async ({ windowId, preview, helperWindowIds, document }, { signal }) => {
+  const closedWindowIds: number[] = []
+  try {
+    return await asOneStep(async () => {
+      if (humanBusy) return failure(`Paused: ${humanBusy}. Wait for the user's response.`)
+      const policy = loadPolicy()
+      if (!policy.grants.length || policy.taskReleased) return failure("Acquire screen control before finishing a task.")
+      if (policy.dryRun) return withBudget({ dryRun: true, verified: false })
+
+      const cleanup = [...new Set(helperWindowIds)].map((id) => ({ id, expectedWindow: taskOpenedWindows.get(id) }))
+      if (cleanup.some(({ id, expectedWindow }) => id === windowId || !expectedWindow)) {
+        return failure("Only explicitly listed helper windows opened by this task can be closed here. Keep the result window open.")
+      }
+      const finderPid = preview ? preview.pid ?? await resolvePid("Finder") : undefined
+      if (preview && finderPid) {
+        const app = await appForPid(finderPid)
+        if (!isFinder(app) || !decide("open_item_in_app", {}, [app], policy).ok ||
+            !namesTarget(preview.name, taskScope(policy.task, policy.targets, policy.clarifiedTargets))) {
+          return failure("The final preview must be of a named file in approved Finder.")
+        }
+      } else if (windowId) {
+        const target = await resolveWindowTarget(windowId, policy)
+        const access = decide("window_action", { action: "focus" }, [target.app], policy)
+        if (!access.ok) return failure(access.message)
+        if (!target.token) return failure("The result window cannot be verified. Choose an accessible window from computer_list_windows.")
+      }
+      const checked = document && await verifyDocument(document, policy)
+      if (checked && !checked.verified) {
+        return { ...withBudget({ verified: false, document: checked,
+          message: !checked.textMatched ? "The expected text was not verified in the named document." : "The app did not confirm a saved document. Save it, or verify the contents by reopening it." }), isError: true }
+      }
+      const liveIds = cleanup.length ? await knownWindowIds() : undefined
+      for (const { id, expectedWindow } of cleanup) {
+        requireCurrentTask(policy)
+        if (expectedWindow?.closed || liveIds?.has(id) === false) {
+          closedWindowIds.push(id)
+          continue
+        }
+        const result = await applyWindow("window_action", { windowId: id, action: "close", expectedWindow }, signal)
+        if (result.outcome !== "closed") {
+          return { ...withBudget({ verified: false, closedWindowIds, cleanup: result, document: checked }), isError: true }
+        }
+        closedWindowIds.push(id)
+      }
+
+      // Restore hidden apps before the final focus check so release doesn't disturb the result.
+      requireCurrentTask(policy)
+      const hidden = hiddenPids
+      if (hidden.length) {
+        await bridge.call("unhide_apps", { pids: hidden })
+        if (hiddenPids === hidden) hiddenPids = []
+      }
+      let focused
+      if (finderPid && preview) {
+        const front = await focusApp(finderPid, signal)
+        if (!front.focused || front.dryRun) throw new Error("Finder did not become frontmost for the final preview.")
+        const opened = await openItemInApp(preview.name, "preview", undefined, finderPid, 5000, signal)
+        if ("window" in opened) focused = opened.window
+      } else if (windowId) {
+        const result = await applyWindow("window_action", { windowId, action: "focus" }, signal)
+        if (result.window?.focused === true && result.window.windowId === windowId) focused = result.window
+      }
+      requireCurrentTask(policy)
+      if (!focused) throw new Error("The final window was not verified in front.")
+      return withBudget({ verified: true, window: focused, document: checked, closedWindowIds })
+    })
+  } catch (error) {
+    return { ...withBudget({ verified: false, closedWindowIds, message: error instanceof Error ? error.message : String(error) }), isError: true }
+  }
+})
 
 server.registerTool(
   "computer_wait_for_text",

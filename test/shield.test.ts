@@ -15,6 +15,7 @@ const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-shield-lock-
 process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
 process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
 const shield = await import("../src/core/shield.ts")
+const { safeScreenshotText, screenshotTextMode } = await import("../src/core/screenshot-text.ts")
 const policy = await import("../src/policy/index.ts")
 
 const KEY = "sk-proj-Abc123XyZ987secretKEYvalue00"
@@ -68,6 +69,18 @@ test("secret patterns: ids, hashes, paths and ordinary words stay", () => {
   const parsed = JSON.parse(shield.maskSecrets(line))
   assert.equal(parsed.x, 1)
   assert.ok(!JSON.stringify(parsed).includes("hunter2"))
+})
+
+test("screenshots mask secrets split over OCR boxes and hide text in OCR metadata", () => {
+  assert.equal(screenshotTextMode("invalid"), "none")
+  assert.deepEqual(safeScreenshotText([
+    { id: 0, variants: ["Quarterly review"] },
+    { id: 1, variants: ["Passw0rd:", "Password:"], revealable: false },
+    { id: 2, variants: ["example-value"] },
+  ]), [])
+  assert.deepEqual(shield.shieldOcr({ text: [KEY], boxes: [{ text: KEY, x: 1 }] }), {
+    text: [shield.HIDDEN], boxes: [{ text: shield.HIDDEN, x: 1 }], lines: 1,
+  })
 })
 
 // ---------------------------------------------------------------------------

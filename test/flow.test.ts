@@ -60,7 +60,7 @@ const observe = (client: Client, extra: Record<string, unknown> = {}) =>
 const desktopRequest = "There's a TODO text file on my Desktop listing some items. Help me add them to Reminders."
 const finderState = path.join(dataDir, "finder.json")
 const desktopEnv = { FAKE_DESKTOP_TODO: "1", FAKE_FINDER_STATE: finderState }
-const setFinder = (state: { selection?: string[] | null; selectionAtOpen?: string[] | null; duplicate?: boolean; otherWindow?: boolean; viewLabel?: string }) =>
+const setFinder = (state: { selection?: string[] | null; selectionAtOpen?: string[] | null; duplicate?: boolean; otherWindow?: boolean; viewLabel?: string; previewName?: string; noQuickLookMenu?: boolean; quickLookMenuNoOp?: boolean }) =>
   fs.writeFileSync(finderState, JSON.stringify(state))
 const nativeCalls = () => fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
 const openTodo = (client: Client) => client.callTool({ name: "computer_press", arguments: { name: "TODO", open: true, appName: "Finder" } })
@@ -250,6 +250,104 @@ test("a named file opens in the right app for editing or preview, with a matchin
   })
 })
 
+test("preview verifies the named Quick Look panel, including the Space fallback", { skip: process.platform !== "darwin" }, async () => {
+  setFinder({ noQuickLookMenu: true, previewName: "Personal.txt" })
+  await withServer(["Finder"], desktopEnv, async (client) => {
+    policy.setTask("flow", "preview TODO.txt", "msg-preview-verification")
+    await showDesktop(client)
+    const show = () => client.callTool({ name: "computer_open_item", arguments: { name: "TODO.txt", mode: "preview", timeoutMs: 0 } })
+    const wrong = await show()
+    assert.equal(wrong.isError, true)
+    assert.match(body(wrong), /named result was not verified/)
+    setFinder({ noQuickLookMenu: true })
+    const correct = await show()
+    assert.notEqual(correct.isError, true, body(correct))
+    assert.equal(JSON.parse(body(correct)).dispatchedVia, "finder_space")
+    assert.equal(JSON.parse(body(correct)).verified, true)
+    await show() // A second request must not toggle the correct panel closed.
+    assert.equal(nativeCalls().filter(({ method }) => method === "open_item_in_app").length, 2)
+    await client.callTool({ name: "computer_key", arguments: { key: "escape", targetPID: 105 } })
+    setFinder({ quickLookMenuNoOp: true })
+    const fallback = await client.callTool({ name: "computer_open_item", arguments: { name: "TODO.txt", mode: "preview", timeoutMs: 2000 } })
+    assert.notEqual(fallback.isError, true, body(fallback))
+    assert.equal(JSON.parse(body(fallback)).dispatchedVia, "finder_space")
+    const attempts = nativeCalls().filter(({ method }) => method === "open_item_in_app").slice(-2)
+    assert.equal(attempts[1].params.quickLookSpace, true)
+    assert.deepEqual(attempts[0].params.expectedItem, attempts[1].params.expectedItem)
+  })
+})
+
+test("targeted edits and final verification preserve the SVG and leave Quick Look in front", { skip: process.platform !== "darwin" }, async () => {
+  setFinder({})
+  await withServer(["Finder", "TextEdit"], { ...desktopEnv, FAKE_SVG: "1" }, async (client) => {
+    policy.setTask("flow", "Resize the black SVG file on the Desktop to 200x200, then preview it.", "msg-svg")
+    await showDesktop(client)
+    const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args })
+    const opened = await call("computer_open_item", { name: "black.svg", mode: "edit" })
+    assert.notEqual(opened.isError, true, body(opened))
+    const id = JSON.parse(body(opened)).window.windowId
+    const view = await call("computer_observe", {})
+    assert.match(body(view), /d-body/)
+    const rewrite = await call("computer_ax_action", { ref: "d-body", action: "set_value", value: '<svg width="200" height="200"/>' })
+    assert.equal(rewrite.isError, true)
+    assert.match(body(rewrite), /would replace the entire text area/)
+    const duplicate = await call("computer_edit_text", { ref: "d-body", find: "50", replace: "200" })
+    assert.equal(duplicate.isError, true)
+    assert.match(body(duplicate), /Nothing changed/)
+    const edit = await call("computer_edit_text", { ref: "d-body", find: 'width="50" height="50"', replace: 'width="200" height="200"' })
+    assert.notEqual(edit.isError, true, body(edit))
+    assert.equal(JSON.parse(body(edit)).replacements, 1)
+    const source = JSON.parse(body(await call("computer_read_text", { ref: "d-body" }))).text
+    assert.equal(source, '<svg width="200" height="200"><rect width="200" height="200"/></svg>')
+    const finish = (helperWindowIds: number[]) => call("computer_finish_task", {
+      preview: { name: "black.svg" }, helperWindowIds,
+      document: { windowId: id, name: "black.svg", includes: ['<svg width="200" height="200">'] },
+    })
+    const unsaved = await finish([id])
+    assert.equal(unsaved.isError, true)
+    assert.match(body(unsaved), /did not confirm a saved document/)
+    const save = await call("computer_key", { key: "cmd+s" })
+    assert.notEqual(save.isError, true, body(save))
+    const invalid = await finish([id, 1])
+    assert.equal(invalid.isError, true)
+    assert.match(body(invalid), /only explicitly listed helper windows/i)
+    assert.ok(!nativeCalls().some(({ method }) => method === "window_action"))
+    const done = await finish([id])
+    assert.notEqual(done.isError, true, body(done))
+    const receipt = JSON.parse(body(done))
+    assert.equal(receipt.verified, true)
+    assert.equal(receipt.window.title, "Quick Look")
+    assert.equal(receipt.window.focused, true)
+    assert.deepEqual(receipt.closedWindowIds, [id])
+    assert.equal(receipt.document.saved, true)
+  })
+})
+
+test("screenshot policy sends only approved OCR box IDs back to the renderer", { skip: process.platform !== "darwin" }, async () => {
+  for (const mode of ["none", "target", "all"]) {
+    await withServer(["TextEdit"], { FAKE_SCREEN_TEXT: "1", COMPUTER_USE_SCREENSHOT_TEXT: mode }, async (client) => {
+      policy.setTask("flow", mode === "all" ? "Show me TextEdit" : "Read report.txt", `msg-screen-${mode}`)
+      const result = await client.callTool({ name: "computer_screenshot", arguments: {} })
+      const calls = nativeCalls()
+      assert.notEqual(result.isError, true, body(result))
+      assert.doesNotMatch(body(result), /Quarterly report|sk-proj-|looks harmless/)
+      const capture = calls.find(({ method }) => method === "capture_display")
+      const reveal = calls.find(({ method }) => method === "reveal_screenshot_text")
+      if (mode === "none") {
+        assert.equal(capture.params.screenshotTextScope, undefined)
+        assert.equal(reveal, undefined)
+      } else {
+        assert.deepEqual(capture.params.screenshotTextScope, { mode, approvedPids: [101], targets: mode === "target" ? ["report.txt"] : [] })
+        assert.deepEqual(reveal.params.allow, [0])
+      }
+      await client.callTool({ name: "computer_batch", arguments: { steps: [
+        { method: "capture_display", params: { screenshotTextScope: { mode: "all", approvedPids: [102] } } },
+      ] } })
+      assert.equal(nativeCalls().filter(({ method }) => method === "capture_display").at(-1).params.screenshotTextScope, undefined)
+    })
+  }
+})
+
 test("the user's request is found in OpenCode's message shape, and each new message is a new turn", async () => {
   const { extractIntent, latestUserTurn } = await import("../src/plugin/intent.ts")
   const messages = [
@@ -387,8 +485,10 @@ test("all tools are listed by default; COMPUTER_USE_TOOLS=core keeps the main on
   })
   await withServer(["TextEdit"], { COMPUTER_USE_TOOLS: "core" }, async (client) => {
     const names = (await client.listTools()).tools.map((tool) => tool.name)
-    assert.ok(names.length <= 25 && !names.includes("computer_capture_window"), `${names.length} tools`)
-    if (process.platform === "darwin") assert.ok(names.includes("computer_window_action") && names.includes("computer_list_windows"))
+    assert.ok(names.length <= 28 && !names.includes("computer_capture_window"), `${names.length} tools`)
+    for (const name of ["computer_focus", ...(process.platform === "darwin" ? ["computer_window_action", "computer_list_windows", "computer_edit_text", "computer_finish_task"] : [])]) {
+      assert.ok(names.includes(name), `${name} should be available in the core set`)
+    }
   })
 })
 

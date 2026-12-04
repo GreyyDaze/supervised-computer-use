@@ -13,7 +13,7 @@ let windowManagement = WindowManagement()
 
 /// Methods that send input or mutate a window. All are refused after the user presses Esc.
 let inputMethods: Set<String> = ["click", "click_ref", "drag", "type_text", "press_key", "scroll", "ax_action",
-                                 "window_action", "set_window_bounds", "place_window"]
+                                 "edit_text", "open_item_in_app", "window_action", "set_window_bounds", "place_window"]
 
 func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
     if inputMethods.contains(method) {
@@ -122,17 +122,28 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
     case "list_windows":
         if boolParam(params, "includeState") {
             let approved = (params["approvedPids"] as? [Int] ?? []).compactMap { pid_t(exactly: $0) }
+            let closeOnly = (params["closeOnlyPids"] as? [Int] ?? []).compactMap { pid_t(exactly: $0) }
             let pid = intParam(params, "pid").flatMap { pid_t(exactly: $0) }
-            return ["windows": windowManagement.list(approvedPids: Set(approved), pid: pid)]
+            return ["windows": windowManagement.list(approvedPids: Set(approved), closeOnlyPids: Set(closeOnly), pid: pid)]
         }
         return ["windows": windowListJSON()]
+
+    case "window_ids":
+        return ["windowIds": try existingWindowIDs()]
 
     case "window_target":
         guard let id = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }), id != kCGNullWindowID else {
             throw CUError.badRequest("window_target requires a valid windowId from computer_list_windows.")
         }
         let approved = (params["approvedPids"] as? [Int] ?? []).compactMap { pid_t(exactly: $0) }
-        return try windowManagement.bind(id: id, approvedPids: Set(approved))
+        let closeOnlyPid = intParam(params, "closeOnlyPid").flatMap { pid_t(exactly: $0) }
+        return try windowManagement.bind(id: id, approvedPids: Set(approved), closeOnlyPid: closeOnlyPid)
+
+    case "item_window":
+        return itemWindow(params)
+
+    case "document_status":
+        return try windowManagement.documentStatus(params)
 
     case "window_action", "set_window_bounds", "place_window":
         defer {
@@ -145,8 +156,9 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let windowID = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }) else {
             throw CUError.badRequest("capture_window requires an integer `windowId`.")
         }
-        let frame = try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
-        return ["screenshot": frame.png, "frame": frame.metadata]
+        return try screenshotResponse(params, store: frameStore, windowID: windowID) {
+            try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+        }
 
     case "launch_app":
         guard let identifier = stringParam(params, "identifier") else {
@@ -155,28 +167,28 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         return try launchApp(identifier)
 
     case "open_item_in_app":
-        let checked: [String: Any] = (params["expectedItem"] as? [String: Any]) ?? [:]
-        let stateId = stringParam(checked, "stateId") ?? stringParam(params, "stateId")
-        let ref = stringParam(checked, "ref") ?? stringParam(params, "ref")
-        let name = stringParam(checked, "name") ?? stringParam(params, "name")
-        let target = intParam(checked, "targetPID") ?? intParam(params, "targetPID")
-        guard let stateId, let ref, let name,
-              let pid = target.flatMap({ pid_t(exactly: $0) }) else {
+        guard let checked = params["expectedItem"] as? [String: Any],
+              let stateId = stringParam(checked, "stateId"), let ref = stringParam(checked, "ref"),
+              let name = stringParam(checked, "name"),
+              let pid = intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }) else {
             throw CUError.badRequest("open_item_in_app requires stateId, ref, name, and targetPID.")
+        }
+        let mode = stringParam(params, "mode") ?? "default"
+        if mode == "preview" {
+            return try previewFinderItem(pid: pid, store: axStore, stateID: stateId, ref: ref, name: name,
+                                         useSpace: boolParam(params, "quickLookSpace"), expectedURL: stringParam(params, "expectedFileURL"))
         }
         let row = try verifySelectedItem(pid: pid, store: axStore, stateID: stateId, ref: ref)
         let url = try selectedFileURL(row, name: name)
-        switch stringParam(params, "mode") ?? "default" {
-        case "preview": return try openQuickLook(url)
-        case "edit": return try openFileURL(url, in: stringParam(params, "appName") ?? "TextEdit")
-        default: return try openFileURL(url, in: stringParam(params, "appName"))
-        }
+        _ = try verifySelectedItem(pid: pid, store: axStore, stateID: stateId, ref: ref)
+        let app = stringParam(params, "appName") ?? (mode == "edit" ? "TextEdit" : nil)
+        return try openFileURL(url, in: app)
 
     case "activate_app":
         guard let pid = intParam(params, "pid").flatMap({ pid_t(exactly: $0) }) else {
             throw CUError.badRequest("activate_app requires `pid`.")
         }
-        return activateApp(pid: pid)
+        return try activateApp(pid: pid)
 
     case "prune_frames":
         return ["removed": frameStore.prune(keepRecent: intParam(params, "keepRecent") ?? 3)]
@@ -215,9 +227,10 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         if let focusedRoot = state.focusedRoot { result["focusedRoot"] = focusedRoot }
         if boolParam(params, "includeScreenshot") {
             let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
-            let frame = try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
-            result["screenshot"] = frame.png
-            result["frame"] = frame.metadata
+            let screenshot = try screenshotResponse(params, store: frameStore, pid: pid_t(pid)) {
+                try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+            }
+            result.merge(screenshot) { _, new in new }
         }
         return result
 
@@ -254,19 +267,29 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let ref = stringParam(params, "ref"), let action = stringParam(params, "action") else {
             throw CUError.badRequest("ax_action requires `ref` and `action`.")
         }
-        try performAXAction(
+        return try performAXAction(
             store: axStore,
             stateID: stringParam(params, "stateId"),
             ref: ref,
             action: action,
-            value: stringParam(params, "value")
+            value: stringParam(params, "value"),
+            replaceEntireText: boolParam(params, "replaceEntireText")
         )
-        return ["ok": true, "ref": ref, "action": action]
+
+    case "edit_text":
+        return try editText(store: axStore, params: params)
 
     case "capture_display":
         let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
-        let frame = try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
-        return ["screenshot": frame.png, "frame": frame.metadata]
+        return try screenshotResponse(params, store: frameStore) {
+            try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
+        }
+
+    case "reveal_screenshot_text":
+        guard let frameID = stringParam(params, "frameId"), let ids = params["allow"] as? [Int] else {
+            throw CUError.badRequest("A screenshot frame and its approved text boxes are required.")
+        }
+        return ["screenshot": try frameStore.revealText(frameID: frameID, ids: Set(ids))]
 
     case "zoom":
         guard let frameId = stringParam(params, "frameId"),

@@ -69,54 +69,58 @@ private func applicationURL(_ identifier: String) -> URL? {
 /// to accept the request, without exposing the path in the result.
 func openFileURL(_ url: URL, in identifier: String?) throws -> [String: Any] {
     let workspace = NSWorkspace.shared
+    let handler = identifier == nil ? workspace.urlForApplication(toOpen: url) : identifier.flatMap(applicationURL)
+    guard let handler else {
+        throw CUError.notFound(identifier == nil ? "No default application was found for the named file." : "The requested application was not found.")
+    }
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = true
-    if let identifier {
-        guard let app = applicationURL(identifier) else {
-            throw CUError.notFound("Could not find app '\(identifier)'. Use its name or bundle id.")
-        }
-        let semaphore = DispatchSemaphore(value: 0)
-        var launched: NSRunningApplication?
-        var failure: Error?
-        workspace.open([url], withApplicationAt: app, configuration: configuration) { running, error in
-            launched = running
-            failure = error
-            semaphore.signal()
-        }
-        let deadline = Date().addingTimeInterval(10)
-        while semaphore.wait(timeout: .now() + 0.05) == .timedOut {
-            if Date() > deadline { break }
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        }
-        guard launched != nil, failure == nil else {
-            throw CUError.failed("The app did not open the named file. Check the window or any dialog before retrying.")
-        }
-        return ["opened": true, "app": identifier]
+    let semaphore = DispatchSemaphore(value: 0)
+    var launched: NSRunningApplication?
+    var failure: Error?
+    try StopMonitor.shared.ensureNotStopped()
+    workspace.open([url], withApplicationAt: handler, configuration: configuration) { running, error in
+        launched = running
+        failure = error
+        semaphore.signal()
     }
-    guard workspace.open(url) else {
-        throw CUError.failed("The default app could not open the named file. Pass an app name instead.")
+    let accepted = waitForDesktop(seconds: 10) { semaphore.wait(timeout: .now()) == .success }
+    guard accepted, let launched, failure == nil else {
+        throw CUError.failed("The app did not confirm the open request. Check for a window or dialog before retrying.")
     }
-    return ["opened": true, "app": NSNull()]
+    return ["opened": true, "app": launched.localizedName ?? identifier ?? "", "pid": launched.processIdentifier,
+            "fileURL": (url as NSURL).filePathURL?.absoluteString ?? url.absoluteString]
 }
 
-/// Quick Look is a panel rather than an app: qlmanage opens it, then exits without blocking.
-func openQuickLook(_ url: URL) throws -> [String: Any] {
-    guard FileManager.default.fileExists(atPath: url.path) else {
-        throw CUError.notFound("The named file is no longer on disk. Observe the file list again.")
-    }
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-    process.arguments = ["-p", url.path]
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-    do { try process.run() } catch {
-        throw CUError.failed("Quick Look could not be opened. Try a named app instead.")
-    }
-    return ["opened": true, "app": "Quick Look"]
+/// AppKit activation and AX actions can return before macOS finishes the transition.
+func waitForDesktop(seconds: Double, _ condition: () -> Bool) -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    repeat {
+        if condition() { return true }
+        if StopMonitor.shared.stopped { return false }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    return condition()
 }
 
-func activateApp(pid: pid_t) -> [String: Any] {
-    let app = NSRunningApplication(processIdentifier: pid)
-    let activated = app?.activate(options: .activateIgnoringOtherApps) ?? false
-    return ["activated": activated, "pid": pid]
+func isFrontmost(_ pid: pid_t) -> Bool {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+}
+
+func activateApp(pid: pid_t) throws -> [String: Any] {
+    guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
+        throw CUError.notFound("The app is no longer running.")
+    }
+    let alreadyFront = isFrontmost(pid)
+    if !alreadyFront {
+        try StopMonitor.shared.ensureNotStopped()
+        _ = app.activate(options: .activateIgnoringOtherApps)
+    }
+    let focused = alreadyFront || waitForDesktop(seconds: 1.2) { isFrontmost(pid) }
+    var result: [String: Any] = ["activated": focused, "focused": focused, "pid": pid,
+                                 "outcome": focused ? (alreadyFront ? "unchanged" : "applied") : "not_applied"]
+    if focused, AXIsProcessTrusted(),
+       let window = elementAttribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute),
+       let id = axWindowID(window) { result["windowId"] = id }
+    return result
 }

@@ -74,6 +74,8 @@ func redactedBitmap(
     _ image: CGImage,
     width: Int,
     height: Int,
+    keep: [CGRect] = [],
+    hide: [CGRect] = [],
     extra: ((NSGraphicsContext) -> Void)? = nil
 ) throws -> NSBitmapImageRep {
     let request = VNDetectTextRectanglesRequest()
@@ -97,11 +99,16 @@ func redactedBitmap(
     // Vision boxes are normalized with a bottom-left origin, the same as this context.
     let w = CGFloat(width), h = CGFloat(height)
     NSColor.black.setFill()
-    for observation in request.results ?? [] {
-        let box = observation.boundingBox
+    func blackOut(_ box: CGRect) {
         let pad = max(2, box.height * h * 0.15)
         NSRect(x: box.minX * w - pad, y: box.minY * h - pad, width: box.width * w + pad * 2, height: box.height * h + pad * 2).fill()
     }
+    for observation in request.results ?? [] {
+        let box = observation.boundingBox
+        if keep.contains(where: { $0.insetBy(dx: -1 / w, dy: -1 / h).contains(box) }) { continue }
+        blackOut(box)
+    }
+    for box in hide { blackOut(box) }
     extra?(context)
     return bitmap
 }

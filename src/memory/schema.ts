@@ -50,7 +50,7 @@ export interface NegativeExperience {
   createdAt: string
 }
 
-const DROP_KEYS = new Set(["frameId", "stateId", "screenshot", "image", "png", "data", "text"])
+const DROP_KEYS = new Set(["frameId", "stateId", "screenshot", "image", "png", "data", "text", "find", "replace"])
 const SECRET = /(password|passwd|secret|token|api[_-]?key|authorization|bearer)/i
 
 /** Never let typed secrets or stale frame references into memory. */

@@ -70,15 +70,22 @@ const testWindows = process.env.FAKE_WINDOW_TEST === "1" ? new Map([
 if (testWindows) apps.push({ pid: 107, name: "Safari", bundleId: "com.apple.Safari" })
 
 function targetWindow({ windowId, approvedPids }) {
-  const window = testWindows?.get(windowId)
+  const window = managedWindow(windowId)
   if (!window) throw Object.assign(new Error("No accessible window. Use computer_list_windows again."), { code: "not_found" })
   return approvedPids.includes(window.pid)
-    ? { pid: window.pid, windowToken: `token-${windowId}`, focusedInApp: true }
+    ? { pid: window.pid, windowToken: `token-${windowId}`, focusedInApp: true, title: window.title }
     : { pid: window.pid }
 }
 
+function managedWindow(windowId) {
+  if (windowId === 3 && openDocument) {
+    return { windowId: 3, pid: 101, owner: "TextEdit", title: openDocument, state: "normal", focused: frontmost.pid === 101 }
+  }
+  return testWindows?.get(windowId)
+}
+
 function manageWindow(method, { windowId, windowToken, action, placement, displayId, ...fields }) {
-  const window = testWindows?.get(windowId)
+  const window = managedWindow(windowId)
   if (!window || windowToken !== `token-${windowId}` || process.env.FAKE_WINDOW_STALE === "1") {
     throw Object.assign(new Error("The target window changed or closed."), { code: "not_found" })
   }
@@ -91,7 +98,10 @@ function manageWindow(method, { windowId, windowToken, action, placement, displa
     return { outcome: "adjusted", window, message: "The app applied different bounds." }
   } else if (action === "close") {
     if (process.env.FAKE_WINDOW_CLOSE_DIALOG === "1") return { outcome: "needs_user", window, message: "The app opened a dialog." }
-    testWindows.delete(windowId)
+    if (windowId === 3) {
+      openDocument = undefined
+      frontmost = apps.find((app) => app.pid === 101)
+    } else testWindows?.delete(windowId)
     return { outcome: "closed", window: null }
   } else {
     if (action === "focus") window.focused = true
@@ -102,6 +112,9 @@ function manageWindow(method, { windowId, windowToken, action, placement, displa
 }
 
 const todoText = "Water the plants\nReturn library books\n"
+const sampleFile = process.env.FAKE_SVG === "1" ? "black.svg" : "TODO.txt"
+let documentText = sampleFile === "black.svg" ? '<svg width="50" height="50"><rect width="200" height="200"/></svg>' : todoText
+let documentSaved = true
 let finderFolder = "Home"
 let finderSelection = []
 let openDocument
@@ -117,7 +130,7 @@ const finderControls = () => process.env.FAKE_FINDER_STATE
   : {}
 const selectedFiles = (controls) => Object.hasOwn(controls, "selection") ? controls.selection : finderSelection
 const finderFiles = (controls) => finderFolder === "Desktop" ? [
-  { ref: "f-todo", name: "TODO.txt" },
+  { ref: "f-todo", name: sampleFile },
   { ref: "f-private", name: "Personal.txt" },
   ...(controls.duplicate ? [{ ref: "f-other", name: "TODO.md" }] : []),
 ] : []
@@ -204,7 +217,16 @@ const handlers = {
   element_at_point: () => pointed,
   menu_info: () => menu,
   record_status: () => ({ recording: false }),
-  capture_display: () => ({ screenshot: "", frame: { frameId: "frame-1", width: 100, height: 100 } }),
+  capture_display: ({ screenshotTextScope }) => ({
+    screenshot: "",
+    frame: { frameId: "frame-1", width: 100, height: 100 },
+    ...(process.env.FAKE_SCREEN_TEXT && screenshotTextScope?.approvedPids.includes(frontmost.pid) ? { screenshotTextCandidates: [
+      { id: 0, variants: ["Quarterly report"] },
+      { id: 1, variants: [SECRET_KEY] },
+      { id: 2, variants: ["looks harmless", SECRET_KEY] },
+    ] } : {}),
+  }),
+  reveal_screenshot_text: () => ({ screenshot: "iVBORw0KGgo=" }),
   click: () => ({ ok: true }),
   press_key: (params) => {
     const receivingPid = params.targetPID ?? frontmost.pid
@@ -213,6 +235,7 @@ const handlers = {
         finderFolder = "Desktop"
         finderSelection = []
       }
+      if (params.key === "escape") openPreview = undefined
       if (params.key === "cmd+o") {
         const controls = finderControls()
         const selection = Object.hasOwn(controls, "selectionAtOpen") ? controls.selectionAtOpen : selectedFiles(controls)
@@ -227,6 +250,7 @@ const handlers = {
         frontmost = apps.find((app) => app.pid === 101)
       }
     }
+    if (desktopTodo && receivingPid === 101 && params.key === "cmd+s" && openDocument) documentSaved = true
     if (desktopTodo && receivingPid === reminders.pid && params.key === "return" && reminderDraft) {
       savedReminders.push(reminderDraft)
       reminderDraft = undefined
@@ -255,7 +279,25 @@ const handlers = {
       checkRef(params.stateId, params.ref)
       reminderDraft = ""
     }
+    if (desktopTodo && params.ref === "d-body" && params.action === "set_value") {
+      checkRef(params.stateId, params.ref)
+      if (documentText && params.value !== documentText && !params.replaceEntireText) {
+        throw new Error("set_value would replace the entire text area. Use computer_edit_text for a partial edit.")
+      }
+      documentText = params.value
+      documentSaved = false
+      return { ok: true, ref: params.ref, verified: true }
+    }
     return { ok: true, ref: params.ref }
+  },
+  edit_text: ({ stateId, ref, anchor, find, replace, expectedMatches }) => {
+    checkRef(stateId, ref)
+    if (anchor?.name !== openDocument || frontmost.pid !== 101) throw new Error("The named document is no longer focused.")
+    const matches = documentText.split(find).length - 1
+    if (matches !== expectedMatches) throw new Error(`Expected ${expectedMatches} matches but found ${matches}. Nothing changed.`)
+    documentText = documentText.replaceAll(find, () => replace)
+    documentSaved = false
+    return { verified: true, replacements: matches, ref }
   },
   click_ref: (params) => {
     if (desktopTodo && params.ref.startsWith("f-")) {
@@ -265,7 +307,7 @@ const handlers = {
     }
     return { clicked: true, ref: params.ref }
   },
-  ocr: () => ({ text: ocrLines }),
+  ocr: () => ({ text: ocrLines, boxes: ocrLines.map((text) => ({ text, x: 5, y: 5 })) }),
   find_text: (params) => ({
     matches: ocrLines
       .filter((line) => line.toLowerCase().includes(String(params.query).toLowerCase()))
@@ -275,19 +317,36 @@ const handlers = {
   element_text: (params) => {
     if (desktopTodo && params.ref === "d-body") {
       checkRef(params.stateId, params.ref)
-      return { ref: params.ref, text: todoText.slice(0, params.maxChars) }
+      return { ref: params.ref, text: documentText.slice(0, params.maxChars) }
     }
     return { ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }
   },
-  list_windows: ({ includeState, approvedPids }) => ({
+  list_windows: ({ includeState, approvedPids, closeOnlyPids }) => ({
     windows: testWindows ? [...testWindows.values()].filter((window) =>
-      window.state !== "minimized" || includeState && approvedPids.includes(window.pid)) : [
-      { windowId: 1, pid: 101, owner: "TextEdit", title: openDocument ?? "Untitled" },
+      window.state !== "minimized" || includeState && approvedPids.includes(window.pid)).map((window) => ({
+      ...window,
+      ...includeState && approvedPids.includes(window.pid) && !(process.env.FAKE_NO_WINDOW_CONTROLS && window.windowId === 11)
+        ? { accessible: true, canClose: true } : {},
+      ...includeState && closeOnlyPids?.includes(window.pid) ? { canClose: !(process.env.FAKE_NO_NOTES_CLOSE && window.windowId === 21) } : {},
+    })) : [
+      { windowId: 1, pid: 101, owner: "TextEdit", title: "Untitled" },
       { windowId: 2, pid: 102, owner: "Notes", title: `Server keys ${SECRET_KEY}` },
-      ...(openPreview ? [{ windowId: 99, pid: 99, owner: "Quick Look", title: "Quick Look" }] : []),
+      ...(openDocument ? [managedWindow(3)] : []),
+      ...(openPreview ? [{ windowId: 99, pid: finder.pid, owner: "Finder", title: "Quick Look" }] : []),
     ],
   }),
-  window_target: targetWindow,
+  window_ids: () => ({ windowIds: testWindows ? [...testWindows.keys()] : [1, 2, ...(openDocument ? [3] : []), ...(openPreview ? [99] : [])] }),
+  window_target: (params) => targetWindow({ ...params, approvedPids: [...params.approvedPids, params.closeOnlyPid].filter(Boolean) }),
+  item_window: ({ pid, name, mode, inspect }) => {
+    if (pid !== frontmost.pid) return {}
+    if (mode === "preview") return inspect && pid === finder.pid && openPreview === name
+      ? { windowId: 99, pid, title: "Quick Look", owner: "Finder", focused: true } : {}
+    return pid === 101 && name === openDocument ? managedWindow(3) : {}
+  },
+  document_status: ({ windowId, windowToken, name, includes }) => {
+    if (windowId !== 3 || windowToken !== "token-3" || name !== openDocument) throw new Error("The named document changed.")
+    return { saved: documentSaved, matches: includes.map((term) => documentText.includes(term)) }
+  },
   window_action: (params) => manageWindow("window_action", params),
   set_window_bounds: (params) => manageWindow("set_window_bounds", params),
   place_window: (params) => manageWindow("place_window", params),
@@ -298,19 +357,31 @@ const handlers = {
     return { launched: params.identifier }
   },
   activate_app: ({ pid }) => {
-    if (desktopTodo) frontmost = apps.find((app) => app.pid === pid) ?? frontmost
-    return { activated: pid }
+    if (process.env.FAKE_ACTIVATION_FAIL !== "1") frontmost = apps.find((app) => app.pid === pid) ?? frontmost
+    return { activated: true, pid }
   },
   open_item_in_app: (params) => {
     const item = params.expectedItem ?? params
     checkRef(item.stateId, item.ref)
-    if (!["TODO.txt", "black.svg"].includes(item.name)) {
+    const controls = finderControls()
+    if (!finderFiles(controls).some(({ ref, name }) => ref === item.ref && name === item.name)) {
       throw Object.assign(new Error("The named item does not match the selection."), { code: "selection_changed" })
     }
-    if (params.mode === "preview") openPreview = true
-    else openDocument = item.name
+    if (params.mode === "preview") {
+      if (params.quickLookSpace && openPreview) {
+        if (openPreview !== item.name) throw Object.assign(new Error("A different Quick Look panel is open."), { code: "selection_changed" })
+        return { opened: true, app: "Quick Look", pid: finder.pid }
+      }
+      if (!params.quickLookSpace && controls.quickLookMenuNoOp) {
+        return { opened: true, app: "Quick Look", pid: finder.pid, dispatchedVia: "finder_quick_look_menu" }
+      }
+      openPreview = controls.previewName ?? item.name
+      frontmost = finder
+      return { opened: true, app: "Quick Look", pid: finder.pid, dispatchedVia: params.quickLookSpace || controls.noQuickLookMenu ? "finder_space" : "finder_quick_look_menu" }
+    }
+    openDocument = item.name
     frontmost = apps.find((app) => app.name === (params.appName ?? "TextEdit")) ?? frontmost
-    return { opened: true, app: params.mode === "preview" ? "Quick Look" : params.appName ?? null }
+    return { opened: true, app: params.appName ?? frontmost.name, pid: frontmost.pid }
   },
   type_text: (params) => {
     if (stopped) throw Object.assign(new Error("stopped_by_user"), { code: "permission_missing" })
@@ -347,7 +418,7 @@ function desktopAppState(params) {
   }
   if (params.pid === reminders.pid) return { stateId, roots: ["r-window"], nodes: reminderNodes() }
   if (params.pid === 101 && openDocument) return { stateId, roots: ["d-window"], nodes: [
-    { ref: "d-body", role: "AXTextArea", value: todoText },
+    { ref: "d-body", role: "AXTextArea", value: documentText },
     { ref: "d-window", role: "AXWindow", title: openDocument, children: ["d-body"] },
   ] }
   return staticAppState(params)
