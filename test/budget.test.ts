@@ -6,8 +6,8 @@ import os from "node:os"
 import path from "node:path"
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-budget-test-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = data
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-budget-lock-"))
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = data
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-budget-lock-"))
 
 const budget = await import("../src/policy/budget.ts")
 const policy = await import("../src/policy/index.ts")
@@ -53,12 +53,12 @@ test("budget: limits keep a user command inside safe bounds", () => {
 
 test("budget: the terminal command changes the same file as the slash command", () => {
   const shown = execFileSync(process.execPath, ["src/cli.ts", "budget"], {
-    cwd: path.resolve("."), env: { ...process.env, OPENCODE_COMPUTER_USE_DATA_DIR: data }, encoding: "utf8",
+    cwd: path.resolve("."), env: { ...process.env, SUPERVISED_COMPUTER_USE_DATA_DIR: data }, encoding: "utf8",
   })
   assert.match(shown, /Global default:/)
   const output = execFileSync(process.execPath, ["src/cli.ts", "budget", "task", "120", "8m", "--session", "cli-budget"], {
     cwd: path.resolve("."),
-    env: { ...process.env, OPENCODE_COMPUTER_USE_DATA_DIR: data },
+    env: { ...process.env, SUPERVISED_COMPUTER_USE_DATA_DIR: data },
     encoding: "utf8",
   })
   assert.match(output, /This task: 120 steps \/ 480s/)

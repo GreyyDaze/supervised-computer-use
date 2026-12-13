@@ -9,8 +9,8 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-window-test-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = path.join(dataDir, "lock")
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = path.join(dataDir, "lock")
 const { grantAccess, revokeSession } = await import("../src/policy/index.ts")
 const { saveMode } = await import("../src/core/gate.ts")
 const windowAction = "computer_window_action"
@@ -32,10 +32,10 @@ async function withWindows(env: Record<string, string>, run: (client: Client) =>
     cwd: root,
     env: {
       ...getDefaultEnvironment(),
-      OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-      OPENCODE_COMPUTER_USE_LOCK_DIR: process.env.OPENCODE_COMPUTER_USE_LOCK_DIR!,
-      OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test/fixtures/fake-helper.mjs"),
-      OPENCODE_COMPUTER_USE_CONFIRM: path.join(root, "test/fixtures/fake-confirm.mjs"),
+      SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+      SUPERVISED_COMPUTER_USE_LOCK_DIR: process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR!,
+      SUPERVISED_COMPUTER_USE_NATIVE: path.join(root, "test/fixtures/fake-helper.mjs"),
+      SUPERVISED_COMPUTER_USE_CONFIRM: path.join(root, "test/fixtures/fake-confirm.mjs"),
       COMPUTER_USE_HIDE_OTHERS: "0",
       FAKE_WINDOW_TEST: "1",
       FAKE_SETTINGS_TITLE: "Privacy & Security",

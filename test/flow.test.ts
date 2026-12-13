@@ -13,8 +13,8 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-flow-data-"))
 const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-flow-lock-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const policy = await import("../src/policy/index.ts")
 const gate = await import("../src/core/gate.ts")
 const limits = await import("../src/core/limits.ts")
@@ -37,9 +37,9 @@ async function withServer(apps: string[], env: Record<string, string>, run: (cli
       stderr: "inherit",
       env: {
         ...getDefaultEnvironment(),
-        OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-        OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
-        OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
+        SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+        SUPERVISED_COMPUTER_USE_LOCK_DIR: lockDir,
+        SUPERVISED_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
         FAKE_HELPER_LOG: helperLog,
         COMPUTER_USE_HIDE_OTHERS: "0",
         ...env,

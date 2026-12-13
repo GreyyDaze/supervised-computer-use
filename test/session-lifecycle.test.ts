@@ -14,8 +14,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-lifecycle-data-"))
 const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-lifecycle-lock-"))
 const helperLog = path.join(dataDir, "helper.log")
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const policy = await import("../src/policy/index.ts")
 
 const fakeHelper = path.join(root, "test", "fixtures", "fake-helper.mjs")
@@ -41,9 +41,9 @@ test("Esc ends the session, restores hidden apps, and blocks input until re-appr
       stderr: "inherit",
       env: {
         ...getDefaultEnvironment(),
-        OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-        OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
-        OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+        SUPERVISED_COMPUTER_USE_LOCK_DIR: lockDir,
+        SUPERVISED_COMPUTER_USE_NATIVE: fakeHelper,
         COMPUTER_USE_TOOLS: "full",
         FAKE_HELPER_LOG: helperLog,
       },

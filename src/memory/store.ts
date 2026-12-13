@@ -11,11 +11,11 @@ import {
 } from "./schema.ts"
 
 const DATA_DIR =
-  process.env.OPENCODE_COMPUTER_USE_DATA_DIR ??
+  process.env.SUPERVISED_COMPUTER_USE_DATA_DIR ??
   path.join(os.homedir(), ".local", "share", "opencode", "computer-use")
 
 export const MEMORY_DIR =
-  process.env.OPENCODE_COMPUTER_USE_MEMORY_DIR ??
+  process.env.SUPERVISED_COMPUTER_USE_MEMORY_DIR ??
   path.join(DATA_DIR, "memory")
 
 export const CORE_AUDIT_FILE = path.join(DATA_DIR, "core-audit.jsonl")

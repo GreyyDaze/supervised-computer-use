@@ -5,8 +5,8 @@ import os from "node:os"
 import path from "node:path"
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-memory-test-"))
-process.env.OPENCODE_COMPUTER_USE_MEMORY_DIR = path.join(root, "memory")
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = root
+process.env.SUPERVISED_COMPUTER_USE_MEMORY_DIR = path.join(root, "memory")
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = root
 
 import type { Experience } from "../src/memory/index.ts"
 

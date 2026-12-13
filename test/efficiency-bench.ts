@@ -60,9 +60,9 @@ const transport = new StdioClientTransport({
   env: {
     COMPUTER_USE_TOOLS: "full",
     ...process.env,
-    OPENCODE_COMPUTER_USE_DATA_DIR: scratch,
-    OPENCODE_COMPUTER_USE_MEMORY_DIR: memoryDir,
-    OPENCODE_COMPUTER_USE_LOCK_DIR: path.join(scratch, "lock"),
+    SUPERVISED_COMPUTER_USE_DATA_DIR: scratch,
+    SUPERVISED_COMPUTER_USE_MEMORY_DIR: memoryDir,
+    SUPERVISED_COMPUTER_USE_LOCK_DIR: path.join(scratch, "lock"),
   },
 })
 const client = new Client({ name: "osworld-task008-benchmark", version: "1.0.0" })

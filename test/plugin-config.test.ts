@@ -8,7 +8,7 @@ import { safetyInstructions } from "../src/plugin/safety.ts"
 const nodeDir = path.dirname(process.execPath)
 
 test("runtime: explicit override wins", () => {
-  assert.equal(resolveRuntime({ OPENCODE_COMPUTER_USE_SERVER_BIN: "/x/bun" }, "/opt/opencode"), "/x/bun")
+  assert.equal(resolveRuntime({ SUPERVISED_COMPUTER_USE_SERVER_BIN: "/x/bun" }, "/opt/opencode"), "/x/bun")
 })
 
 test("runtime: keeps node or bun when the plugin already runs in one", () => {

@@ -5,10 +5,10 @@ import os from "node:os"
 import path from "node:path"
 import type { Rule } from "../src/plugin/tools.ts"
 
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = fs.mkdtempSync(
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "computer-use-policy-test-"),
 )
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "computer-use-policy-lock-test-"),
 )
 
@@ -218,7 +218,7 @@ test("a refused lock writes no grants", () => {
 })
 
 test("a stale lock takes its session's grants with it", () => {
-  const lockDir = process.env.OPENCODE_COMPUTER_USE_LOCK_DIR as string
+  const lockDir = process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR as string
   saveGrants([
     ...loadGrants(),
     { app: "TextEdit", level: "full", extras: [], grantedAt: "", sessionID: "dead" },

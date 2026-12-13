@@ -249,7 +249,7 @@ export async function askHuman(
   timeoutSec = 120,
 ): Promise<HumanAnswer> {
   const { execFile } = await import("node:child_process")
-  const command = process.env.OPENCODE_COMPUTER_USE_CONFIRM ?? "/usr/bin/osascript"
+  const command = process.env.SUPERVISED_COMPUTER_USE_CONFIRM ?? "/usr/bin/osascript"
   const script = [
     "on run argv",
     "activate",

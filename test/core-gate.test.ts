@@ -5,10 +5,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = fs.mkdtempSync(
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "computer-use-gate-test-"),
 )
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "computer-use-gate-lock-test-"),
 )
 

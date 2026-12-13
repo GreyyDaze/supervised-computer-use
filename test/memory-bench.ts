@@ -8,8 +8,8 @@ import path from "node:path"
 import type { Experience } from "../src/memory/index.ts"
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-memory-bench-"))
-process.env.OPENCODE_COMPUTER_USE_MEMORY_DIR = path.join(dir, "memory")
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dir
+process.env.SUPERVISED_COMPUTER_USE_MEMORY_DIR = path.join(dir, "memory")
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dir
 const memory = await import("../src/memory/index.ts")
 
 const fixtures: Array<{ intent: string; label: string; query: string; ocr: string }> = [

@@ -20,7 +20,7 @@ export interface ProviderCommand {
 
 
 export const NATIVE_BINARY =
-  process.env.OPENCODE_COMPUTER_USE_NATIVE ??
+  process.env.SUPERVISED_COMPUTER_USE_NATIVE ??
   sourcePath("native", ".build", "release", "SupervisedComputerUse")
 
 /** The command that speaks the newline-delimited JSON protocol on stdio. */

@@ -39,7 +39,7 @@ export function resolveRuntime(
   env: NodeJS.ProcessEnv = process.env,
   execPath: string = process.execPath,
 ): string {
-  if (env.OPENCODE_COMPUTER_USE_SERVER_BIN) return env.OPENCODE_COMPUTER_USE_SERVER_BIN
+  if (env.SUPERVISED_COMPUTER_USE_SERVER_BIN) return env.SUPERVISED_COMPUTER_USE_SERVER_BIN
   if (/^(node|bun)(\.exe)?$/i.test(path.basename(execPath))) return execPath
   for (const dir of (env.PATH ?? "").split(path.delimiter)) {
     if (!dir) continue

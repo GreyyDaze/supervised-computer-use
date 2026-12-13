@@ -12,8 +12,8 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-shield-data-"))
 const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-shield-lock-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const shield = await import("../src/core/shield.ts")
 const { safeScreenshotText, screenshotTextMode } = await import("../src/core/screenshot-text.ts")
 const policy = await import("../src/policy/index.ts")
@@ -197,9 +197,9 @@ async function withServer(
       stderr: "inherit",
       env: {
         ...getDefaultEnvironment(),
-        OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-        OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
-        OPENCODE_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
+        SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+        SUPERVISED_COMPUTER_USE_LOCK_DIR: lockDir,
+        SUPERVISED_COMPUTER_USE_NATIVE: path.join(root, "test", "fixtures", "fake-helper.mjs"),
         COMPUTER_USE_TOOLS: "full",
         COMPUTER_USE_HIDE_OTHERS: "0",
         ...env,

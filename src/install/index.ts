@@ -257,7 +257,7 @@ function installFreebuff(options: Required<Pick<InstallOptions, "projectDir" | "
 }
 
 export function defaultNativeBinary(packageRoot: string): string {
-  return process.env.OPENCODE_COMPUTER_USE_NATIVE ?? path.join(packageRoot, "src", "native", ".build", "release", "SupervisedComputerUse")
+  return process.env.SUPERVISED_COMPUTER_USE_NATIVE ?? path.join(packageRoot, "src", "native", ".build", "release", "SupervisedComputerUse")
 }
 
 /** Builds the Swift helper. Needs Xcode or the Command Line Tools. */

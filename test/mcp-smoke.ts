@@ -17,8 +17,8 @@ import {
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-smoke-data-"))
 const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-smoke-lock-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const policy = await import("../src/policy/index.ts")
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -30,8 +30,8 @@ const transport = new StdioClientTransport({
   env: {
     COMPUTER_USE_TOOLS: "full",
     ...getDefaultEnvironment(),
-    OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-    OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
+    SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+    SUPERVISED_COMPUTER_USE_LOCK_DIR: lockDir,
     COMPUTER_USE_DRY_RUN: "1",
   },
 })

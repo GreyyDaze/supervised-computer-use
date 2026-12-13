@@ -12,8 +12,8 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-gate-data-"))
 const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-gate-lock-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = dataDir
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = lockDir
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const policy = await import("../src/policy/index.ts")
 const gate = await import("../src/core/gate.ts")
 const fakeHelper = path.join(root, "test", "fixtures", "fake-helper.mjs")
@@ -152,11 +152,11 @@ async function withServer(env: Record<string, string>, run: (client: Client) => 
       stderr: "inherit",
       env: {
         ...getDefaultEnvironment(),
-        OPENCODE_COMPUTER_USE_DATA_DIR: dataDir,
-        OPENCODE_COMPUTER_USE_LOCK_DIR: lockDir,
-        OPENCODE_COMPUTER_USE_NATIVE: fakeHelper,
+        SUPERVISED_COMPUTER_USE_DATA_DIR: dataDir,
+        SUPERVISED_COMPUTER_USE_LOCK_DIR: lockDir,
+        SUPERVISED_COMPUTER_USE_NATIVE: fakeHelper,
         COMPUTER_USE_TOOLS: "full",
-        OPENCODE_COMPUTER_USE_CONFIRM: fakeConfirm,
+        SUPERVISED_COMPUTER_USE_CONFIRM: fakeConfirm,
         ...env,
       },
     }),

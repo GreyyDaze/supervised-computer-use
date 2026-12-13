@@ -5,8 +5,8 @@ import os from "node:os"
 import path from "node:path"
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-plugin-budget-"))
-process.env.OPENCODE_COMPUTER_USE_DATA_DIR = data
-process.env.OPENCODE_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-plugin-budget-lock-"))
+process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = data
+process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-plugin-budget-lock-"))
 
 test("the user's budget command sets global and task limits without exposing a tool to the agent", async () => {
   const { default: plugin } = await import("../src/plugin/index.ts")

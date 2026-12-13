@@ -4,11 +4,11 @@ import { LOCK_FILE, POLICY_LOCK_DIR } from "./paths.ts"
 
 // Resolved per call so adapters and tests can override the directory at runtime.
 function lockDir(): string {
-  return process.env.OPENCODE_COMPUTER_USE_LOCK_DIR ?? POLICY_LOCK_DIR
+  return process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR ?? POLICY_LOCK_DIR
 }
 
 function lockFile(): string {
-  return process.env.OPENCODE_COMPUTER_USE_LOCK_DIR
+  return process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR
     ? path.join(lockDir(), "session.lock")
     : LOCK_FILE
 }
