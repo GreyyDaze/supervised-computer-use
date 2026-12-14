@@ -527,39 +527,57 @@ func scrollToVisible(store: AXStore, stateID: String?, ref: String) throws -> [S
        AXUIElementPerformAction(element, "AXScrollToVisible" as CFString) == .success {
         return ["visible": true, "via": "AXScrollToVisible"]
     }
+    // Find the nearest ancestor we can scroll. A scrollable list often has a
+    // visible frame but no AX scrollbar attribute, so a frame alone is enough.
     var ancestor = element
     var scrollArea: AXUIElement?
     var scrollBar: AXUIElement?
     for _ in 0..<40 {
         guard let parent = attribute(ancestor, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
         ancestor = parent as! AXUIElement
-        // Any ancestor that owns a vertical scrollbar, not only AXScrollArea by name.
-        if let bar = attribute(ancestor, kAXVerticalScrollBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() {
-            scrollArea = ancestor
+        if scrollBar == nil, let bar = attribute(ancestor, kAXVerticalScrollBarAttribute),
+           CFGetTypeID(bar) == AXUIElementGetTypeID() {
             scrollBar = (bar as! AXUIElement)
-            break
         }
+        if scrollArea == nil, axBounds(ancestor) != nil { scrollArea = ancestor }
+        if scrollArea != nil && scrollBar != nil { break }
     }
-    guard let scrollArea, let areaBounds = axBounds(scrollArea) ?? axBounds(element) else {
-        throw CUError.failed("This element is not inside a scroll area.")
+    guard let container = scrollArea, let areaBounds = axBounds(container) else {
+        throw CUError.failed("This element has no scrollable ancestor with a visible frame.")
     }
     if let bounds = axBounds(element), areaBounds.contains(bounds) {
         return ["visible": true, "via": "already_visible"]
     }
-    guard let bar = scrollBar else {
-        throw CUError.failed("This area cannot be scrolled vertically.")
+    var pid: pid_t = 0
+    _ = AXUIElementGetPid(element, &pid)
+    let target: pid_t? = pid > 0 ? pid : nil
+    let center = CGPoint(x: areaBounds.midX, y: areaBounds.midY)
+    let via = scrollBar == nil ? "wheel" : "scrollbar"
+
+    if let bar = scrollBar {
+        for _ in 0..<24 {
+            guard let bounds = axBounds(element) else { break }
+            if areaBounds.contains(bounds) { break }
+            let current = number(attribute(bar, kAXValueAttribute)) ?? 0
+            let next = max(0, min(1, bounds.minY < areaBounds.minY ? current - 0.1 : current + 0.1))
+            if next == current { break }
+            _ = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFTypeRef)
+            _ = waitForDesktop(seconds: 0.1) { number(attribute(bar, kAXValueAttribute)) == next }
+        }
+    } else {
+        // Wheel events posted at the container's center work in any app, even when
+        // the app exposes no scrollbar attribute and no scrollable AX role.
+        let down = axBounds(element).map { $0.minY > areaBounds.maxY } ?? true
+        for _ in 0..<30 {
+            scroll(at: center, delta: down ? 120 : -120, targetPID: target)
+            if waitForDesktop(seconds: 0.08, { axBounds(element) != nil }) { break }
+        }
     }
-    for _ in 0..<24 {
-        guard let bounds = axBounds(element) else { break }
-        if areaBounds.contains(bounds) { break }
-        let current = number(attribute(bar, kAXValueAttribute)) ?? 0
-        let next = max(0, min(1, bounds.minY < areaBounds.minY ? current - 0.1 : current + 0.1))
-        if next == current { break }
-        _ = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFTypeRef)
-        _ = waitForDesktop(seconds: 0.1) { number(attribute(bar, kAXValueAttribute)) == next }
+    guard let final = axBounds(element) else {
+        return ["visible": false, "via": via,
+                "message": "Scrolled, but the element still has no frame. Re-observe for a fresh ref."]
     }
-    guard let final = axBounds(element) else { return ["visible": false, "via": "scrollbar"] }
-    return ["visible": areaBounds.contains(final), "via": "scrollbar", "x": final.minX, "y": final.minY]
+    return ["visible": areaBounds.contains(final), "via": via, "x": final.minX, "y": final.minY]
 }
 
 /// Gives an element keyboard focus, so keys (arrows, Return) go to it.

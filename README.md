@@ -288,7 +288,7 @@ Set these in the environment your agent starts the server with.
 ### Automated tests
 
 ```bash
-npm test          # 198 tests, all passing
+npm test          # 202 tests, all passing
 npm run typecheck # TypeScript type check
 ```
 

@@ -145,3 +145,11 @@ func scroll(delta: Int32, targetPID: pid_t? = nil) {
         targetPID: targetPID,
     )
 }
+
+/// Scroll at a specific point, so the wheel event lands in the right container.
+/// With a target PID the event is posted to that app and the user's cursor is not moved.
+func scroll(at point: CGPoint, delta: Int32, targetPID: pid_t? = nil) {
+    guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { return }
+    event.location = point
+    postEvent(event, targetPID: targetPID)
+}

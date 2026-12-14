@@ -9,7 +9,7 @@ npm test          # node --test test/*.test.ts
 npm run typecheck # TypeScript type check
 ```
 
-Current result: **198 tests, all passing**, and the type check is clean.
+Current result: **202 tests, all passing**, and the type check is clean.
 
 The tests are behavioral, not just smoke tests. They cover:
 
@@ -147,7 +147,7 @@ The following were not measured:
 ```bash
 npm install
 npm run build:native   # once, needs Xcode Command Line Tools
-npm test               # 198 tests
+npm test               # 202 tests
 npm run typecheck
 node test/benchmarks/memory-bench.ts
 node test/benchmarks/efficiency-bench.ts

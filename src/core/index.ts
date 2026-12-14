@@ -70,6 +70,7 @@ import {
 } from "./shield.ts"
 import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, type GateTarget } from "./gate.ts"
 import { safeScreenshotText, screenshotTextMode } from "./screenshot-text.ts"
+import { actionableError } from "./errors.ts"
 import { registerMemoryTools } from "./memory-tools.ts"
 import { createWindowTools, windowIdSchema, type WindowTarget } from "./window-tools.ts"
 import { registerVisualTools } from "./visual-tools.ts"
@@ -962,7 +963,7 @@ function text(value: unknown) {
 
 function failure(error: unknown) {
   const raw = error instanceof Error ? error.message : String(error)
-  const message = /stale state/i.test(raw) ? "Stale state: the screen changed. Call computer_observe and use a fresh ref." : raw
+  const message = actionableError(raw)
   return { content: [{ type: "text" as const, text: `computer-use error: ${message}` }], isError: true as const }
 }
 
