@@ -26,6 +26,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_ax_action` - `press`, `set_value` or `confirm` on a ref
 - `computer_type` / `computer_key` / `computer_scroll` - typing (including several values in order), key chords, scrolling
 - `computer_scroll_to` - scroll an element's area until a control that is below the visible area is on screen
+- `computer_focus_element` - give an element keyboard focus when it has no clickable geometry
 - `computer_find_text` / `computer_click_text` - OCR text search and click
 - `computer_grid` / `computer_click_cell` - a labeled grid for apps that do not name their controls
 

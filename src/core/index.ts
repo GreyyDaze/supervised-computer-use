@@ -91,7 +91,7 @@ const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
  *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
 export const CORE_TOOLS = new Set([
   "computer_launch_app", "computer_open_item", "computer_observe", "computer_press", "computer_click_ref", "computer_ax_action",
-  "computer_type", "computer_key", "computer_scroll", "computer_find_text", "computer_click_text",
+  "computer_type", "computer_key", "computer_scroll", "computer_scroll_to", "computer_focus_element", "computer_find_text", "computer_click_text",
   "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
   "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
   "computer_list_windows", "computer_list_displays", "computer_window_action", "computer_set_window_bounds", "computer_place_window",
@@ -307,6 +307,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
   }
   switch (method) {
     case "ax_action":
+    case "focus_element":
     case "edit_text": {
       const owner = stateOwner(params)
       return owner ? [await appForPid(owner)] : []
@@ -353,7 +354,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
 installSessionLifecycle(bridge)
 
 /** A ref call without a stateId uses the latest observation (actions report a fresh one). */
-const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "scroll_to_visible", "open_item_in_app"])
+const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "scroll_to_visible", "focus_element", "open_item_in_app"])
 function withLatestState(method: string, params: Record<string, unknown>): Record<string, unknown> {
   if (!REF_METHODS.has(method) || typeof params.stateId === "string") return params
   if (typeof params.ref !== "string" || !params.ref) {
@@ -1427,6 +1428,25 @@ server.registerTool(
         return withChanges({ ...result, then: key }, params)
       }
       return withChanges(result, params)
+    } catch (error) {
+      return failure(error)
+    }
+  },
+)
+
+server.registerTool(
+  "computer_focus_element",
+  {
+    description:
+      "Give one element keyboard focus (for example a slider or a list row), so arrow keys and Return go to it. Use after computer_scroll_to when a control has no clickable geometry.",
+    inputSchema: {
+      stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
+      ref: z.string().describe("Element id from the latest screen, e.g. e12."),
+    },
+  },
+  async ({ stateId, ref }) => {
+    try {
+      return withBudget(await guardedCall("focus_element", { stateId, ref }))
     } catch (error) {
       return failure(error)
     }

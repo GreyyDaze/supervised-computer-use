@@ -92,6 +92,12 @@ private func walk(
     if let title = attributeString(element, kAXTitleAttribute) { node["title"] = String(title.prefix(200)) }
     if let description = attributeString(element, kAXDescriptionAttribute) { node["description"] = String(description.prefix(200)) }
     if let value = attributeString(element, kAXValueAttribute) { node["value"] = String(value.prefix(200)) }
+    // A slider's real range, so the agent reads it instead of guessing from the track.
+    if ["AXSlider", "AXIncrementor", "AXStepper", "AXProgressIndicator", "AXScrollBar"].contains(node["role"] as? String ?? "") {
+        if let minValue = number(attribute(element, kAXMinValueAttribute)) { node["minValue"] = minValue }
+        if let maxValue = number(attribute(element, kAXMaxValueAttribute)) { node["maxValue"] = maxValue }
+        if let value = number(attribute(element, kAXValueAttribute)) { node["numberValue"] = value }
+    }
     // Safety gate inputs: subrole (password fields), disabled controls, the selected sidebar row.
     if let subrole = attributeString(element, kAXSubroleAttribute) { node["subrole"] = subrole }
     if let enabled = attribute(element, kAXEnabledAttribute) as? Bool, !enabled { node["enabled"] = false }
@@ -523,22 +529,26 @@ func scrollToVisible(store: AXStore, stateID: String?, ref: String) throws -> [S
     }
     var ancestor = element
     var scrollArea: AXUIElement?
+    var scrollBar: AXUIElement?
     for _ in 0..<40 {
         guard let parent = attribute(ancestor, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
         ancestor = parent as! AXUIElement
-        if attributeString(ancestor, kAXRoleAttribute) == "AXScrollArea" { scrollArea = ancestor; break }
+        // Any ancestor that owns a vertical scrollbar, not only AXScrollArea by name.
+        if let bar = attribute(ancestor, kAXVerticalScrollBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() {
+            scrollArea = ancestor
+            scrollBar = (bar as! AXUIElement)
+            break
+        }
     }
-    guard let scrollArea, let areaBounds = axBounds(scrollArea) else {
+    guard let scrollArea, let areaBounds = axBounds(scrollArea) ?? axBounds(element) else {
         throw CUError.failed("This element is not inside a scroll area.")
     }
     if let bounds = axBounds(element), areaBounds.contains(bounds) {
         return ["visible": true, "via": "already_visible"]
     }
-    guard let barValue = attribute(scrollArea, kAXVerticalScrollBarAttribute),
-          CFGetTypeID(barValue) == AXUIElementGetTypeID() else {
+    guard let bar = scrollBar else {
         throw CUError.failed("This area cannot be scrolled vertically.")
     }
-    let bar = barValue as! AXUIElement
     for _ in 0..<24 {
         guard let bounds = axBounds(element) else { break }
         if areaBounds.contains(bounds) { break }
@@ -550,6 +560,27 @@ func scrollToVisible(store: AXStore, stateID: String?, ref: String) throws -> [S
     }
     guard let final = axBounds(element) else { return ["visible": false, "via": "scrollbar"] }
     return ["visible": areaBounds.contains(final), "via": "scrollbar", "x": final.minX, "y": final.minY]
+}
+
+/// Gives an element keyboard focus, so keys (arrows, Return) go to it.
+func focusElement(store: AXStore, stateID: String?, ref: String) throws -> [String: Any] {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+    try StopMonitor.shared.ensureNotStopped()
+    let status = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    if status != .success {
+        // Containers such as rows sometimes take focus through their press action instead.
+        if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
+            return ["focused": true, "via": "press"]
+        }
+        throw CUError.failed("This element cannot take keyboard focus.")
+    }
+    let focused = waitForDesktop(seconds: 0.3) { (attribute(element, kAXFocusedAttribute) as? Bool) == true }
+    return ["focused": focused]
 }
 
 func normalizedName(_ text: String) -> String {

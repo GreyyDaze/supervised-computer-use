@@ -256,6 +256,12 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         }
         return try scrollToVisible(store: axStore, stateID: stringParam(params, "stateId"), ref: ref)
 
+    case "focus_element":
+        guard let ref = stringParam(params, "ref") else {
+            throw CUError.badRequest("focus_element requires `ref`.")
+        }
+        return try focusElement(store: axStore, stateID: stringParam(params, "stateId"), ref: ref)
+
     case "click_ref":
         guard let ref = stringParam(params, "ref") else {
             throw CUError.badRequest("click_ref requires `ref`.")

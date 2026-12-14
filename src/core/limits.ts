@@ -160,6 +160,7 @@ export const BATCH_METHODS = new Set([
   "press_key",
   "scroll",
   "scroll_to_visible",
+  "focus_element",
   "cursor_position",
   "prune_frames",
   "record_start",
