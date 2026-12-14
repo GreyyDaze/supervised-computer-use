@@ -353,7 +353,7 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
 installSessionLifecycle(bridge)
 
 /** A ref call without a stateId uses the latest observation (actions report a fresh one). */
-const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "open_item_in_app"])
+const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "scroll_to_visible", "open_item_in_app"])
 function withLatestState(method: string, params: Record<string, unknown>): Record<string, unknown> {
   if (!REF_METHODS.has(method) || typeof params.stateId === "string") return params
   if (typeof params.ref !== "string" || !params.ref) {
@@ -1460,6 +1460,25 @@ server.registerTool(
     try {
       const params = { delta, targetPID }
       return withChanges(await guardedCall("scroll", params), params)
+    } catch (error) {
+      return failure(error)
+    }
+  },
+)
+
+server.registerTool(
+  "computer_scroll_to",
+  {
+    description:
+      "Scroll an element's area until the element is on screen (for a control that exists but lies below the visible area), then report its position. Use before clicking it.",
+    inputSchema: {
+      stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
+      ref: z.string().describe("Element id from the latest screen, e.g. e12."),
+    },
+  },
+  async ({ stateId, ref }) => {
+    try {
+      return withBudget(await guardedCall("scroll_to_visible", { stateId, ref }))
     } catch (error) {
       return failure(error)
     }

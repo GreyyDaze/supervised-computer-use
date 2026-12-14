@@ -14,12 +14,25 @@ Mention setup only if it blocks the task. Let the user change permissions. If ap
 
 After approval, use the tools under `tools.computer_core` in `execute`, or the listed `computer_core_*` tools when offered directly. Launch, observe, and press are pinned. Look up other schemas by exact name only when you need them.
 
+## Choose the right tool
+
+Work down this list and stop at the first that fits:
+
+1. `computer_press({ name })` - a control with a visible name: button, menu item, tab, sidebar row, swatch.
+2. `computer_click_ref({ ref })` - a fresh ref, when the control has no useful name.
+3. `computer_find_text` then `computer_click_text` - a label you can see but cannot find by name.
+4. `computer_grid` then `computer_click_cell` - only for apps that name no controls at all.
+
+Before clicking a control that exists but lies below the visible area, call `computer_scroll_to({ ref })`. Prefer an app's own navigation (menus, sidebar, tabs) over search fields and popovers, which often behave inconsistently. Numeric controls (sliders, steppers) take a number, or `max`/`min`, with `computer_ax_action({ action: "set_value", value })`. Never count pixels when a name, ref, or label is available.
+
 ## Observe, plan, act, verify
 
 1. **Observe, then report one sentence.** Check which apps and windows are open, what is selected or focused, and any dialog. State the finding in one short sentence. For a closed app, use `computer_launch_app({ identifier })` with its name or bundle ID. Use its first screen if it shows enough; otherwise use `computer_observe({ appName })`.
-2. **Plan like a person.** Decide the few steps a person would take, then check each edge case in the task: a missing or ambiguous item, a wrong window, a dialog, or an app that does not open. Say how you would handle each. Keep the plan short and internal; share a one-line plan only if it helps.
-3. **Act on the right control.** Batch known related steps as described below. Use `computer_press({ name })` or a fresh ref with `computer_click_ref({ ref })`. Narrow duplicate control names by app or role. Never guess coordinates. Reuse the action's `screen` result when it answers the next question, and adjust the plan when the screen differs.
-4. **Verify the result.** Check that the app saved the change, then check the result itself. For a named document or a window the user wants left open, use `computer_finish_task` with the result window ID or `preview: { name }`. Include `document: { windowId, name, includes }` when you can verify saved text. Only list helper windows this task opened and can safely close. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
+2. **Plan, then look up the tools (always).** Decide the few steps a person would take, then check each edge case in the task: a missing or ambiguous item, a wrong window, a dialog, or an app that does not open. Say how you would handle each. Write a one-line plan in your reply, then look up every tool the plan needs by its exact name with `search({ namespace: "computer_core", query: "<exact tool name>", limit: 1 })` in `execute` before the first action. Act only on tools you found this way, following the plan.
+3. **Act on the right control.** Batch known related steps as described below. Narrow duplicate control names by app or role. Reuse the action's `screen` result when it answers the next question, and adjust the plan when the screen differs.
+4. **Verify the result.** After a change, call `computer_expect({ text })` for the text that should now be there. Check that the app saved the change, then check the result itself. For a named document or a window the user wants left open, use `computer_finish_task` with the result window ID or `preview: { name }`. Include `document: { windowId, name, includes }` when you can verify saved text. Only list helper windows this task opened and can safely close. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
+
+Observations hide people's text as `[text]`. That is not an error: use `computer_read_text` on the named item the user asked about, or verify with `computer_expect`.
 
 ## Batch known steps
 

@@ -44,6 +44,7 @@ export const NATIVE_METHODS: readonly string[] = [
   "element_frame",
   "element_text",
   "menu_info",
+  "scroll_to_visible",
   "click_ref",
   "ax_action",
   "edit_text",

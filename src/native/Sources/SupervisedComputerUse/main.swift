@@ -250,6 +250,12 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
             maxChars: min(intParam(params, "maxChars") ?? 20_000, 100_000)
         )
 
+    case "scroll_to_visible":
+        guard let ref = stringParam(params, "ref") else {
+            throw CUError.badRequest("scroll_to_visible requires `ref`.")
+        }
+        return try scrollToVisible(store: axStore, stateID: stringParam(params, "stateId"), ref: ref)
+
     case "click_ref":
         guard let ref = stringParam(params, "ref") else {
             throw CUError.badRequest("click_ref requires `ref`.")

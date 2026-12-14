@@ -13,9 +13,36 @@ func isSensitiveAXField(_ element: AXUIElement) -> Bool {
     }
 }
 
+/// Roles whose value is a number, not text.
+private let numericValueRoles: Set<String> = [
+    "AXSlider", "AXIncrementor", "AXStepper", "AXValueIndicator", "AXScrollBar", "AXProgressIndicator",
+]
+
 func setElementValue(_ element: AXUIElement, ref: String, value: String, replaceEntireText: Bool) throws -> [String: Any] {
     guard !isSensitiveAXField(element) else { throw CUError.permission("The user must fill sensitive fields themselves.") }
-    let textArea = attributeString(element, kAXRoleAttribute) == "AXTextArea"
+    let role = attributeString(element, kAXRoleAttribute) ?? ""
+    if numericValueRoles.contains(role) {
+        // A slider's value is a number, not a string: "max"/"min" use the control's own range.
+        let wanted: Double?
+        switch value.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "max": wanted = number(attribute(element, kAXMaxValueAttribute))
+        case "min": wanted = number(attribute(element, kAXMinValueAttribute))
+        default: wanted = Double(value.trimmingCharacters(in: .whitespaces))
+        }
+        guard let wanted else {
+            throw CUError.badRequest("\(role) needs a number, or max/min. Got \"\(value)\".")
+        }
+        try StopMonitor.shared.ensureNotStopped()
+        let status = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, wanted as CFTypeRef)
+        guard status == .success else { throw CUError.failed("AX set_value failed on \(ref).") }
+        let verified = waitForDesktop(seconds: 0.3) {
+            number(attribute(element, kAXValueAttribute)).map { abs($0 - wanted) <= 0.5 } ?? false
+        }
+        var result: [String: Any] = ["ok": verified, "ref": ref, "action": "set_value", "verified": verified, "value": wanted]
+        if !verified { result["message"] = "The app did not confirm the new value. Check it on screen." }
+        return result
+    }
+    let textArea = role == "AXTextArea"
     let existing = textArea ? attributeString(element, kAXValueAttribute) : nil
     var result: [String: Any] = ["ok": true, "ref": ref, "action": "set_value"]
     if textArea, existing == value {

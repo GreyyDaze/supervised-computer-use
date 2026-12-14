@@ -180,7 +180,7 @@ export function appMatches(grantApp: string, app: AppInfo): boolean {
 /** Methods that send input to an app. */
 export const WINDOW_INPUT_METHODS = new Set(["window_action", "set_window_bounds", "place_window"])
 export const INPUT_METHODS = new Set([
-  "ax_action", "click", "click_ref", "drag", "type_text", "edit_text", "press_key", "scroll", ...WINDOW_INPUT_METHODS,
+  "ax_action", "click", "click_ref", "drag", "type_text", "edit_text", "press_key", "scroll", "scroll_to_visible", ...WINDOW_INPUT_METHODS,
 ])
 /** System Settings. Which of its pages are off limits is decided by the gate's fixed permission
  *  words (src/core/gate.ts), not a list of page names. */

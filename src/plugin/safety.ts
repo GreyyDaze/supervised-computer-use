@@ -22,7 +22,7 @@ export function safetyInstructions(options: Options, tools: ReadonlyMap<string, 
     "COMPUTER USE (macOS, supervised only)",
     released && "- Screen control was released for this turn. Stop the desktop task until the user sends a new message.",
     !released && (computerUse || options.enabled) &&
-      `- ${computerUse ? DESKTOP_REQUEST_INSTRUCTION : "Computer use is on for requests to act in native apps."} Use computer use for the desktop steps, including finding and opening items the user named. If approval or tools are unavailable or declined, report the blocker without switching to shell or file tools.`,
+      `- ${computerUse ? DESKTOP_REQUEST_INSTRUCTION : "Computer use is on for requests to act in native apps."} Use computer use for the desktop steps, including finding and opening items the user named. Follow the supervised-computer-use skill in full: plan first, look up the tools your plan needs, then act. If approval or tools are unavailable or declined, report the blocker without switching to shell or file tools.`,
     request && !released && !corePaths.length && `- ${computerUse ? "Start by requesting app approval" : "Before using any computer tool, request app approval"}: call \`${request}\`. Skip tool discovery; the approval tool is already available. Put the apps you need in a single request and any user-named items in optional targets. Preserve filename extensions the user gives.`,
     codeMode && "- Use the desktop tools in `execute` under `tools.computer_core`. For a needed schema missing from the catalog preview, use `search` in the `computer_core` namespace with the exact tool name.",
     !codeMode && corePaths.length && "- Call the listed `computer_core_*` tools directly.",

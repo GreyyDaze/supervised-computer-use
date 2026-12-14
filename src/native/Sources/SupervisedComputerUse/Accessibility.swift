@@ -505,6 +505,53 @@ private func requireSelectedItem(pid: pid_t, expected: AXUIElement) throws {
     }
 }
 
+/// Scrolls the element's enclosing scroll area until the element is on screen, so a
+/// control that exists but lies below the visible area can be clicked afterwards.
+func scrollToVisible(store: AXStore, stateID: String?, ref: String) throws -> [String: Any] {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+    // The element's own action first, when the app offers one.
+    var actionNames: CFArray?
+    if AXUIElementCopyActionNames(element, &actionNames) == .success,
+       let names = actionNames as? [String], names.contains("AXScrollToVisible"),
+       AXUIElementPerformAction(element, "AXScrollToVisible" as CFString) == .success {
+        return ["visible": true, "via": "AXScrollToVisible"]
+    }
+    var ancestor = element
+    var scrollArea: AXUIElement?
+    for _ in 0..<40 {
+        guard let parent = attribute(ancestor, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        ancestor = parent as! AXUIElement
+        if attributeString(ancestor, kAXRoleAttribute) == "AXScrollArea" { scrollArea = ancestor; break }
+    }
+    guard let scrollArea, let areaBounds = axBounds(scrollArea) else {
+        throw CUError.failed("This element is not inside a scroll area.")
+    }
+    if let bounds = axBounds(element), areaBounds.contains(bounds) {
+        return ["visible": true, "via": "already_visible"]
+    }
+    guard let barValue = attribute(scrollArea, kAXVerticalScrollBarAttribute),
+          CFGetTypeID(barValue) == AXUIElementGetTypeID() else {
+        throw CUError.failed("This area cannot be scrolled vertically.")
+    }
+    let bar = barValue as! AXUIElement
+    for _ in 0..<24 {
+        guard let bounds = axBounds(element) else { break }
+        if areaBounds.contains(bounds) { break }
+        let current = number(attribute(bar, kAXValueAttribute)) ?? 0
+        let next = max(0, min(1, bounds.minY < areaBounds.minY ? current - 0.1 : current + 0.1))
+        if next == current { break }
+        _ = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFTypeRef)
+        _ = waitForDesktop(seconds: 0.1) { number(attribute(bar, kAXValueAttribute)) == next }
+    }
+    guard let final = axBounds(element) else { return ["visible": false, "via": "scrollbar"] }
+    return ["visible": areaBounds.contains(final), "via": "scrollbar", "x": final.minX, "y": final.minY]
+}
+
 func normalizedName(_ text: String) -> String {
     text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 }
