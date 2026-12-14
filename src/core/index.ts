@@ -91,7 +91,7 @@ const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
  *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
 export const CORE_TOOLS = new Set([
   "computer_launch_app", "computer_open_item", "computer_observe", "computer_press", "computer_click_ref", "computer_ax_action",
-  "computer_type", "computer_key", "computer_scroll", "computer_scroll_to", "computer_focus_element", "computer_find_text", "computer_click_text",
+  "computer_type", "computer_key", "computer_scroll", "computer_find_text", "computer_click_text",
   "computer_grid", "computer_click_cell", "computer_expect", "computer_read_text", "computer_wait_for_window",
   "computer_batch", "computer_status", "computer_reset", "computer_handoff_browser",
   "computer_list_windows", "computer_list_displays", "computer_window_action", "computer_set_window_bounds", "computer_place_window",

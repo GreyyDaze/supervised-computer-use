@@ -36,6 +36,12 @@ After every important step, verify before moving on: read the action's `screen` 
 
 Never assume a control's range, value, or effect. Read them: observations show a slider's `value`, `minValue` and `maxValue`, and action results show the new state. Do not infer a maximum from the track edge or from a label.
 
+This holds for every task, not only settings:
+
+- **Verify by looking.** After each important step, take a screenshot (`computer_screenshot`, or use the action's `screen` result) and check the visible result, plus `computer_expect` for the text that should be there. Do not chain more steps on an unverified change.
+- **Undo what you did not intend.** If a step changed another control, a hidden setting, or the wrong item, undo it at once and verify the undo.
+- **Read before you write.** Check the current value first, so a change can be compared with it and restored if needed.
+
 Observations hide people's text as `[text]`. That is not an error: use `computer_read_text` on the named item the user asked about, or verify with `computer_expect`.
 
 ## Batch known steps
