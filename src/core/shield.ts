@@ -336,11 +336,38 @@ function nearestRow(ref: string, byRef: Map<string, AXNode>, parentOf: Map<strin
  * people's text with [text]. Labels that name the task's target stay visible so the agent can
  * find it. Every kept string is capped and filtered for secrets.
  */
-export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean): T[] {
+/** How much of people's text an observation may show.
+ *  target (default): only items the user's request names (or the agent typed itself).
+ *  frontmost: also text inside the frontmost window of the app being observed.
+ *  Secrets and secure fields are always masked in both modes. Opt-in:
+ *  COMPUTER_USE_PRIVATE_TEXT=frontmost. */
+export type TextMode = "target" | "frontmost"
+export function privateTextMode(setting = process.env.COMPUTER_USE_PRIVATE_TEXT): TextMode {
+  return setting === "frontmost" ? "frontmost" : "target"
+}
+
+export interface SkeletonOptions {
+  textMode?: TextMode
+  /** Root ref of the focused window in this observation; frontmost mode is limited to it. */
+  focusedRoot?: string
+}
+
+export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean, options: SkeletonOptions = {}): T[] {
   const byRef = new Map(nodes.map((node) => [node.ref, node as AXNode]))
   const parentOf = parents(nodes)
   const items = listItems(nodes)
   const rowLabelUsed = new Set<string>()
+  const focusedRoot = options.focusedRoot
+  // Relaxed only when the user opted in, and only inside the focused window (else nothing).
+  const relaxed = (ref: string): boolean => {
+    if (options.textMode !== "frontmost" || !focusedRoot) return false
+    let current: string | undefined = ref
+    for (let hops = 0; current && hops < 64; hops++) {
+      if (current === focusedRoot) return true
+      current = parentOf.get(current)
+    }
+    return false
+  }
   // Children are listed before parents in the helper's output; walk in tree order for rows.
   const order = treeOrder(nodes)
   const out = new Map<string, T>()
@@ -350,10 +377,12 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
     const known = STRUCTURAL.has(node.role) || CONTENT_ROOTS.has(node.role)
     const item = items.get(node.ref)
     const label = item && itemLabel(item.ref, byRef)
+    const secure = node.role === "AXSecureTextField" || node.subrole === "AXSecureTextField"
+    const shown = relaxed(node.ref)
     if (content || !known) {
-      copy.title = hide(node.title)
-      copy.description = hide(node.description)
-      copy.value = hide(node.value)
+      copy.title = shown ? cap(node.title ?? "", 80) : hide(node.title)
+      copy.description = shown ? cap(node.description ?? "", 80) : hide(node.description)
+      copy.value = shown && !secure ? cap(node.value ?? "", 2000) : hide(node.value)
     } else {
       copy.title = node.title ? cap(node.title, 80) : node.title
       copy.description = node.description ? cap(node.description, 80) : node.description
@@ -361,19 +390,22 @@ export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?
         // Apps such as Finder expose the row's filename in a text field.
         copy.value = cap(label, 80)
       } else if (TYPED_VALUE.has(node.role) || node.subrole === "AXSecureTextField") {
-        copy.value = hide(node.value)
+        // Show back only the text the agent typed itself, so it can verify its input.
+        // A secure field is never shown, and anything else people wrote stays hidden.
+        const typedValue = node.value?.trim() && !secure && typed?.(node.value)
+        copy.value = typedValue || (shown && !secure) ? cap(node.value ?? "", 80) : hide(node.value)
       } else if (STATE_VALUE.has(node.role)) {
         copy.value = node.value ? cap(node.value, 40) : node.value
       } else if (node.role === "AXStaticText") {
         const row = nearestRow(node.ref, byRef, parentOf)
         const first = row ? !rowLabelUsed.has(row) : true
         if (row && node.value) rowLabelUsed.add(row)
-        const shown = first || mentionsTarget(node.value, scope) || items.has(node.ref)
-        copy.value = node.value && shown ? cap(node.value, 60) : hide(node.value)
+        const visible = first || shown || mentionsTarget(node.value, scope) || items.has(node.ref)
+        copy.value = node.value && visible ? cap(node.value, 60) : hide(node.value)
       } else {
-        copy.value = hide(node.value)
+        copy.value = shown ? cap(node.value ?? "", 80) : hide(node.value)
       }
-      if (item) {
+      if (item && !shown) {
         for (const key of ["title", "description", "value"] as const) {
           if (node[key]?.trim() !== label || !itemAllowed(label, scope, typed)) copy[key] = hide(node[key])
         }

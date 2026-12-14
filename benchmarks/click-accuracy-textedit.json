@@ -1,0 +1,149 @@
+{
+  "app": "TextEdit",
+  "machine": "darwin 25.4.0 (arm64)",
+  "node": "v24.21.0",
+  "date": "2026-12-13T18:42:27.400Z",
+  "targets": [
+    "0",
+    "Helvetica",
+    "Regular",
+    "1",
+    "1.0"
+  ],
+  "summary": [
+    {
+      "resolution": "native",
+      "targets": 5,
+      "correct": 5,
+      "accuracy": 1
+    },
+    {
+      "resolution": "1400px",
+      "targets": 5,
+      "correct": 5,
+      "accuracy": 1
+    }
+  ],
+  "records": [
+    {
+      "resolution": "native",
+      "frameId": "15E8E1C5-64F0-44C5-8602-EF3D162F55DB",
+      "ref": "e23",
+      "name": "0",
+      "role": "AXCheckBox",
+      "pixelX": 318,
+      "pixelY": 228,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "42018B53-56BB-444C-94C0-A905825F986C",
+      "ref": "e29",
+      "name": "Helvetica",
+      "role": "AXPopUpButton",
+      "pixelX": 654,
+      "pixelY": 228,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "B43AEC87-A7F2-4969-BB0F-F09FA4F2F6D6",
+      "ref": "e30",
+      "name": "Regular",
+      "role": "AXPopUpButton",
+      "pixelX": 824,
+      "pixelY": 228,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "65C8DD80-C8A9-44EF-97C0-B5DD6039E2B6",
+      "ref": "e34",
+      "name": "1",
+      "role": "AXCheckBox",
+      "pixelX": 1044,
+      "pixelY": 228,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "0DA01F90-18BA-4E7C-95C2-3F6D1F7D15FF",
+      "ref": "e39",
+      "name": "1.0",
+      "role": "AXPopUpButton",
+      "pixelX": 1353,
+      "pixelY": 228,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "11279870-5AB2-440D-BF89-689931FE7B6F",
+      "ref": "e23",
+      "name": "0",
+      "role": "AXCheckBox",
+      "pixelX": 155,
+      "pixelY": 111,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "24DB8A21-566B-457C-BC79-36256FA2B8DE",
+      "ref": "e29",
+      "name": "Helvetica",
+      "role": "AXPopUpButton",
+      "pixelX": 318,
+      "pixelY": 111,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "BBE189D3-928E-4F72-ACCC-7EF237A49715",
+      "ref": "e30",
+      "name": "Regular",
+      "role": "AXPopUpButton",
+      "pixelX": 401,
+      "pixelY": 111,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "E117EE00-2CD3-4273-A48B-C3CA3EEDB1B4",
+      "ref": "e34",
+      "name": "1",
+      "role": "AXCheckBox",
+      "pixelX": 508,
+      "pixelY": 111,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "9BF0047C-276E-4FFC-B25E-E9B04176F907",
+      "ref": "e39",
+      "name": "1.0",
+      "role": "AXPopUpButton",
+      "pixelX": 658,
+      "pixelY": 111,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    }
+  ]
+}

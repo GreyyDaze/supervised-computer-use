@@ -1,8 +1,8 @@
 import { maskSecrets } from "../core/shield.ts"
 import fs from "node:fs"
 import path from "node:path"
-import os from "node:os"
 import { randomUUID } from "node:crypto"
+import { POLICY_DATA_DIR } from "../policy/paths.ts"
 import {
   isExperience,
   isNegative,
@@ -10,9 +10,9 @@ import {
   type NegativeExperience,
 } from "./schema.ts"
 
-const DATA_DIR =
-  process.env.SUPERVISED_COMPUTER_USE_DATA_DIR ??
-  path.join(os.homedir(), ".local", "share", "opencode", "computer-use")
+// Memory lives beside the rest of the policy data, so the audit log the core
+// writes and the one memory reads are the same file.
+const DATA_DIR = POLICY_DATA_DIR
 
 export const MEMORY_DIR =
   process.env.SUPERVISED_COMPUTER_USE_MEMORY_DIR ??

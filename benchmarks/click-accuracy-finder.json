@@ -1,0 +1,151 @@
+{
+  "app": "Finder",
+  "machine": "darwin 25.4.0 (arm64)",
+  "node": "v24.21.0",
+  "date": "2026-12-13T18:43:07.246Z",
+  "targets": [
+    "Name",
+    "Date Modified",
+    "Size",
+    "Kind",
+    "as List"
+  ],
+  "summary": [
+    {
+      "resolution": "native",
+      "targets": 5,
+      "correct": 1,
+      "accuracy": 0.2
+    },
+    {
+      "resolution": "1400px",
+      "targets": 5,
+      "correct": 1,
+      "accuracy": 0.2
+    }
+  ],
+  "records": [
+    {
+      "resolution": "native",
+      "frameId": "4FADB531-B5BB-4AC7-8FDE-CB952869029D",
+      "ref": "e288",
+      "name": "Name",
+      "role": "AXButton",
+      "pixelX": 1966,
+      "pixelY": 192,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "FFB5D5D8-D05A-461D-8104-A3D4FD2318D2",
+      "ref": "e289",
+      "name": "Date Modified",
+      "role": "AXButton",
+      "pixelX": 2467,
+      "pixelY": 192,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "7DA80889-6E69-4635-9962-31FF265CFC17",
+      "ref": "e290",
+      "name": "Size",
+      "role": "AXButton",
+      "pixelX": 2745,
+      "pixelY": 192,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "native",
+      "frameId": "E34EAEC4-F013-4E40-9A6C-DEFE33BB907A",
+      "ref": "e291",
+      "name": "Kind",
+      "role": "AXButton",
+      "pixelX": 2963,
+      "pixelY": 192,
+      "found": false,
+      "matchesExpect": false,
+      "clicked": false,
+      "error": "computer-use error: bad_request: Coordinate (2963.0, 192.0) is outside frame E34EAEC4-F013-4E40-9A6C-DEFE33BB907A (2880x1800)."
+    },
+    {
+      "resolution": "native",
+      "frameId": "9AE25952-C5A1-4C59-9A84-A8C62039DD62",
+      "ref": "e310",
+      "name": "as List",
+      "role": "AXPopUpButton",
+      "pixelX": 2173,
+      "pixelY": 112,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "6136572C-9722-4C70-94F2-CD4A36C2E4E9",
+      "ref": "e288",
+      "name": "Name",
+      "role": "AXButton",
+      "pixelX": 956,
+      "pixelY": 93,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "9A311BA2-DEBE-4306-ADC6-EB7C4C95BD73",
+      "ref": "e289",
+      "name": "Date Modified",
+      "role": "AXButton",
+      "pixelX": 1199,
+      "pixelY": 93,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "FF3A6FCF-44DA-4080-AC4A-6180C8817443",
+      "ref": "e290",
+      "name": "Size",
+      "role": "AXButton",
+      "pixelX": 1334,
+      "pixelY": 93,
+      "found": true,
+      "matchesExpect": false,
+      "clicked": false
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "2A9C63D0-F9AE-49DF-A86B-5FA3E1DD61F6",
+      "ref": "e291",
+      "name": "Kind",
+      "role": "AXButton",
+      "pixelX": 1440,
+      "pixelY": 93,
+      "found": false,
+      "matchesExpect": false,
+      "clicked": false,
+      "error": "computer-use error: bad_request: Coordinate (1440.0, 93.0) is outside frame 2A9C63D0-F9AE-49DF-A86B-5FA3E1DD61F6 (1400x875)."
+    },
+    {
+      "resolution": "1400px",
+      "frameId": "35EF0E86-A77D-4280-9DBD-AB611242A918",
+      "ref": "e310",
+      "name": "as List",
+      "role": "AXPopUpButton",
+      "pixelX": 1056,
+      "pixelY": 54,
+      "found": true,
+      "matchesExpect": true,
+      "clicked": false
+    }
+  ]
+}

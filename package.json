@@ -18,13 +18,13 @@
     "!src/native/.build",
     "!src/adapters/*/install.mjs",
     "!src/providers/README.md",
-    "docs/safety.md",
+    "docs/safety-and-security.md",
     "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/**/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build:native": "cd src/native && swift build -c release",
     "doctor": "node src/core/doctor.ts",

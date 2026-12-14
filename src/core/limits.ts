@@ -130,7 +130,8 @@ export class Watchdog {
   }
 }
 
-const ALLOWED = new Set([
+/** Helper methods a `computer_batch` step may call. `wait` is the only non-native one. */
+export const BATCH_METHODS = new Set([
   "wait",
   "permissions",
   "list_apps",
@@ -175,7 +176,7 @@ export function validateSteps(input: unknown): Step[] {
       throw new Error(`Step ${index} must be an object.`)
     }
     const step = value as Partial<Step>
-    if (typeof step.method !== "string" || !ALLOWED.has(step.method)) {
+    if (typeof step.method !== "string" || !BATCH_METHODS.has(step.method)) {
       throw new Error(`Step ${index} has unsupported method ${String(step.method)}.`)
     }
     return {

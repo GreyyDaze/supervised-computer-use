@@ -25,7 +25,6 @@ export type ProviderErrorCode =
   | "failed"
   | "unsupported_method"
   | "missing_binary"
-
 export class ProviderError extends Error {
   code: ProviderErrorCode
 
@@ -50,78 +49,8 @@ interface WireReply {
   error?: WireError
 }
 
-export const NATIVE_METHODS: readonly string[] = [
-  "permissions",
-  "request_permission",
-  "watch_permissions",
-  "stop_status",
-  "set_stop_armed",
-  "resume",
-  "host_app",
-  "hide_apps",
-  "unhide_apps",
-  "list_apps",
-  "focused_element",
-  "selected_items",
-  "window_title",
-  "frontmost_app",
-  "list_displays",
-  "list_windows",
-  "window_ids",
-  "window_target",
-  "item_window",
-  "document_status",
-  "window_action",
-  "set_window_bounds",
-  "place_window",
-  "capture_window",
-  "launch_app",
-  "open_item_in_app",
-  "activate_app",
-  "prune_frames",
-  "get_app_state",
-  "element_frame",
-  "click_ref",
-  "ax_action",
-  "edit_text",
-  "capture_display",
-  "reveal_screenshot_text",
-  "zoom",
-  "grid",
-  "ocr",
-  "find_text",
-  "element_at_point",
-  "clipboard_read",
-  "clipboard_write",
-  "click",
-  "drag",
-  "type_text",
-  "press_key",
-  "scroll",
-  "cursor_position",
-]
+export { NATIVE_METHODS, PORTABLE_METHODS } from "./methods.ts"
 
-/** The visual/input-only method set implemented by linux.ts and windows.ts. */
-export const PORTABLE_METHODS: readonly string[] = [
-  "permissions",
-  "list_apps",
-  "list_displays",
-  "capture_display",
-  "click",
-  "drag",
-  "type_text",
-  "press_key",
-  "scroll",
-  "cursor_position",
-  "clipboard_read",
-  "clipboard_write",
-  "list_windows",
-  "activate_app",
-  "launch_app",
-  "zoom",
-  "prune_frames",
-  "frontmost_app",
-]
 
 /* ------------------------------------------------------------------ params */
 
@@ -327,6 +256,90 @@ export function readPngDimensions(file: string): { width: number; height: number
 
 export function pngBase64(file: string): string {
   return fs.readFileSync(file).toString("base64")
+}
+
+/** Fit an image inside maxDimension, keeping its aspect ratio. Shared by the providers. */
+export function scaledSize(
+  width: number,
+  height: number,
+  maxDimension: number | undefined,
+): { width: number; height: number; scaled: boolean } {
+  if (maxDimension === undefined || maxDimension <= 0 || Math.max(width, height) <= maxDimension) {
+    return { width, height, scaled: false }
+  }
+  const scale = maxDimension / Math.max(width, height)
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+    scaled: true,
+  }
+}
+
+/** Crop geometry and coordinate metadata for zooming into a captured frame. */
+export interface ZoomPlan {
+  crop: { x: number; y: number; width: number; height: number }
+  pointWidth: number
+  pointHeight: number
+  originX: number
+  originY: number
+}
+
+export function planZoom(frame: Frame, x: number, y: number, width: number, height: number): ZoomPlan {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    x < 0 ||
+    y < 0 ||
+    x + width > frame.pixelWidth ||
+    y + height > frame.pixelHeight
+  ) {
+    throw new ProviderError(
+      "bad_request",
+      `Zoom region must be inside frame ${frame.frameId} (${frame.pixelWidth}x${frame.pixelHeight}).`,
+    )
+  }
+  if (!frame.sourcePath || !fs.existsSync(frame.sourcePath)) {
+    throw new ProviderError("not_found", "The source image for this frame is no longer available.")
+  }
+  const source = readPngDimensions(frame.sourcePath)
+  const scaleX = source.width / frame.pixelWidth
+  const scaleY = source.height / frame.pixelHeight
+  const cropX = Math.max(0, Math.round(x * scaleX))
+  const cropY = Math.max(0, Math.round(y * scaleY))
+  return {
+    crop: {
+      x: cropX,
+      y: cropY,
+      width: Math.max(1, Math.min(source.width - cropX, Math.round(width * scaleX))),
+      height: Math.max(1, Math.min(source.height - cropY, Math.round(height * scaleY))),
+    },
+    pointWidth: frame.pointWidth * (width / frame.pixelWidth),
+    pointHeight: frame.pointHeight * (height / frame.pixelHeight),
+    originX: frame.originX + x / frame.pixelsPerPoint,
+    originY: frame.originY + y / frame.pixelsPerPoint,
+  }
+}
+
+/** The new frame produced by a zoom, once the provider has cropped and scaled the image. */
+export function zoomedFrame(
+  frame: Frame,
+  plan: ZoomPlan,
+  scaled: { width: number; height: number },
+  sourcePath: string,
+): Frame {
+  return {
+    frameId: newFrameId(),
+    displayId: frame.displayId,
+    pixelWidth: scaled.width,
+    pixelHeight: scaled.height,
+    pointWidth: plan.pointWidth,
+    pointHeight: plan.pointHeight,
+    pixelsPerPoint: plan.pointWidth > 0 ? scaled.width / plan.pointWidth : 1,
+    originX: plan.originX,
+    originY: plan.originY,
+    capturedAt: capturedAtNow(),
+    sourcePath,
+  }
 }
 
 export function resolveBinary(name: string): string | undefined {

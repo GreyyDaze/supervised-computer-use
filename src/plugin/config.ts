@@ -82,7 +82,8 @@ export function resolveOptions(raw: unknown): Options {
       : {}
 
   return {
-    enabled: options.enabled === true,
+    // Automation (the eval harness) can start enabled; a person's session starts off.
+    enabled: options.enabled === true || process.env.SUPERVISED_COMPUTER_USE_ENABLED === "1",
     command: str(options.command, DEFAULTS.command),
     args: Array.isArray(options.args)
       ? options.args.filter((value): value is string => typeof value === "string")

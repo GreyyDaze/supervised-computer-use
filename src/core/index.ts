@@ -11,18 +11,10 @@ import {
   axSignature,
   currentApp,
   findBlockingNegative,
-  getObservation,
   hash,
-  loadExperiences,
-  memoryStats,
-  recall,
   recordNegative,
-  rememberFromEvidence,
   scrubParams,
   setObservation,
-  summarize,
-  compact as compactMemory,
-  forget as forgetMemory,
   type AppRef,
 } from "../memory/index.ts"
 import { SessionBudget, StepBudget, Watchdog, sleep, validateSteps } from "./limits.ts"
@@ -68,6 +60,7 @@ import {
   parents,
   shieldContent,
   shieldMatches,
+  privateTextMode,
   shieldOcr,
   shieldResult,
   shieldWindowTitle,
@@ -77,6 +70,20 @@ import {
 } from "./shield.ts"
 import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, type GateTarget } from "./gate.ts"
 import { safeScreenshotText, screenshotTextMode } from "./screenshot-text.ts"
+import { registerMemoryTools } from "./memory-tools.ts"
+import { createWindowTools, windowIdSchema, type WindowTarget } from "./window-tools.ts"
+import { registerVisualTools } from "./visual-tools.ts"
+import { registerRecordingTools } from "./recording-tools.ts"
+import type { ExpectedItem } from "./context.ts"
+import { indexRefs, type AXNode, type RefInfo } from "./accessibility-index.ts"
+import { diffSnapshots, formatTree, snapshotKey, type Snapshot, type TreeNode } from "./screen-state.ts"
+import {
+  activeSessionKey, beginSession, hiddenAppCount, installSessionLifecycle, isStoppedSession, restoreHiddenApps,
+} from "./session-lifecycle.ts"
+import {
+  DEFAULT_OBSERVE, DEEP_OBSERVE, FEW_ELEMENTS, MAX_CHANGE_LINES, MAX_RAW_STATES, MAX_SNAPSHOTS, MAX_STATE_APPS,
+  MAX_STATE_REFS, MAX_TYPED_TEXTS, MAX_WAIT_MS, READ_CHUNK, SETTLE_MS, UNNAMED_FOR_PICTURE,
+} from "./constants.ts"
 
 const bridge = new NativeBridge()
 const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
@@ -179,59 +186,6 @@ const stateApps = new Map<string, number>()
 /** Role and visible text of each ref in recent observations (for the protected-settings check). */
 const stateRefs = new Map<string, Map<string, RefInfo>>()
 
-type AXNode = {
-  ref?: string; role?: string; subrole?: string; title?: string; description?: string; value?: string
-  enabled?: boolean; selected?: boolean; children?: string[]; finderFileList?: boolean
-}
-
-/** Each ref's role and text (its own title/description/value, else the first text below it), its
- *  parents' roles (nearest first) and its flags: what the safety gate needs. */
-type RefInfo = {
-  role?: string; subrole?: string; text?: string; itemName?: string; inSidebar?: boolean; ancestors?: string[]
-  enabled?: boolean; selected?: boolean; inFinderFileList?: boolean
-}
-
-function indexRefs(nodes: AXNode[]): Map<string, RefInfo> {
-  const byRef = new Map(nodes.filter((node) => node.ref).map((node) => [node.ref as string, node]))
-  const namedNodes = nodes.filter((node): node is AXNode & TreeNode => !!node.ref && !!node.role)
-  const items = listItems(namedNodes)
-  const namedByRef = new Map(namedNodes.map((node) => [node.ref, node]))
-  const itemNames = new Map(namedNodes.filter((node) => items.get(node.ref) === node)
-    .map((node) => [node.ref, itemLabel(node.ref, namedByRef)]))
-  const parent = new Map<string, AXNode>()
-  for (const node of nodes) for (const child of node.children ?? []) parent.set(child, node)
-  const ownText = (node: AXNode) => node.title || node.description || node.value || undefined
-  const textOf = (node: AXNode, depth = 0): string | undefined => {
-    const own = ownText(node)
-    if (own || depth > 3) return own
-    for (const child of node.children ?? []) {
-      const found = byRef.get(child)
-      const text = found && textOf(found, depth + 1)
-      if (text) return text
-    }
-    return undefined
-  }
-  const ancestors = (ref: string) => {
-    const path: AXNode[] = []
-    for (let up = parent.get(ref); up && path.length < 40; up = up.ref ? parent.get(up.ref) : undefined) path.push(up)
-    return path
-  }
-  return new Map([...byRef].map(([ref, node]) => {
-    const path = ancestors(ref)
-    return [ref, {
-      role: node.role,
-      subrole: node.subrole,
-      text: textOf(node),
-      itemName: itemNames.get(items.get(ref)?.ref ?? ""),
-      inSidebar: path.some(({ role, finderFileList }) => role === "AXOutline" && !finderFileList),
-      inFinderFileList: items.has(ref) && path.some(({ finderFileList }) => finderFileList),
-      ancestors: path.map(({ role }) => role ?? "unknown"),
-      ...(node.enabled === false ? { enabled: false } : {}),
-      ...(node.selected ? { selected: true } : {}),
-    }]
-  }))
-}
-
 function refTarget(params: Record<string, unknown>): RefInfo | undefined {
   const stateId = typeof params.stateId === "string" ? params.stateId : lastStateId
   const ref = typeof params.ref === "string" ? params.ref : undefined
@@ -253,36 +207,6 @@ async function appForPid(pid: number): Promise<AppInfo> {
 }
 
 type RunningApp = AppInfo & { pid: number }
-type WindowTarget = { pid: number; app: AppInfo; token?: string; focusedInApp?: boolean; title?: string; oneWindowClose?: boolean }
-
-function approvedWindowPids(apps: RunningApp[], policy: Policy): number[] {
-  if (policy.taskReleased) return []
-  return apps.filter((app) => policy.grants.some((grant) => appMatches(grant.app, app))).map(({ pid }) => pid)
-}
-
-function oneWindowCloseGrant(app: AppInfo) {
-  return { app: app.bundleId || app.name, level: "click" as const }
-}
-
-function canRequestWindowClose(app: AppInfo): boolean {
-  return !isSystemSettings(app) && decide("window_action", { action: "close" }, [app], { grants: [oneWindowCloseGrant(app)] }).ok
-}
-
-async function resolveWindowTarget(windowId: unknown, policy: Policy, close = false): Promise<WindowTarget> {
-  const { apps } = await bridge.call<{ apps: RunningApp[] }>("list_apps")
-  type Binding = { pid: number; windowToken?: string; focusedInApp?: boolean; title?: string }
-  const approvedPids = approvedWindowPids(apps, policy)
-  let bound = await bridge.call<Binding>("window_target", { windowId, approvedPids })
-  const app = apps.find((app) => app.pid === bound.pid)
-  if (!app) throw new Error("The window's app is not running or could not be verified. Use computer_list_windows again.")
-  const oneWindowClose = close && !approvedPids.includes(app.pid) && canRequestWindowClose(app)
-  if (oneWindowClose) {
-    bound = await bridge.call<Binding>("window_target", { windowId, approvedPids, closeOnlyPid: app.pid })
-    if (bound.pid !== app.pid) throw new Error("The window's owner changed. Use computer_list_windows again.")
-  }
-  return { pid: app.pid, app, token: bound.windowToken, focusedInApp: bound.focusedInApp,
-    title: shieldWindowTitle(bound.title)?.replace(/\s+/g, " "), oneWindowClose }
-}
 
 /**
  * System Settings' open page: window title, page heading and the selected sidebar row, joined.
@@ -424,85 +348,9 @@ async function targetsFor(method: string, params: Record<string, unknown>): Prom
 }
 
 // ---------------------------------------------------------------------------
-// Session lifecycle: arm the global Esc stop, hide other apps, restore on end.
+// Session lifecycle: see ./session-lifecycle.ts (installed at the bottom).
 // ---------------------------------------------------------------------------
-
-const HIDE_OTHERS = process.env.COMPUTER_USE_HIDE_OTHERS !== "0"
-let activeSessionKey: string | undefined
-let stoppedSessionKey: string | undefined
-let hiddenPids: number[] = []
-
-/** First gated call of a newly approved session: resume input, arm Esc, hide other apps. */
-async function beginSession(policy: Policy): Promise<void> {
-  const key = sessionKey(policy)
-  if (!key || key === activeSessionKey) return
-  await endSession("new_session")
-  activeSessionKey = key
-  let escStop: unknown = "skipped_in_dry_run"
-  if (!policy.dryRun) {
-    try {
-      await bridge.call("resume")
-      escStop = await bridge.call("set_stop_armed", { armed: true })
-    } catch (error) {
-      escStop = { error: error instanceof Error ? error.message : String(error) }
-    }
-  }
-  let hidden: number[] = []
-  // Dry-run promises no desktop changes, so it does not hide apps either.
-  if (HIDE_OTHERS && !policy.dryRun) {
-    try {
-      // The host is the terminal/IDE the agent runs in (several when the agent runs in a background service).
-      const host = await bridge.call<{ pid?: number; apps?: Array<{ pid: number }> }>("host_app")
-      const hostPids = host.apps?.map((app) => app.pid) ?? (host.pid === undefined ? [] : [host.pid])
-      const list = await bridge.call<{ apps: Array<AppInfo & { pid: number }> }>("list_apps")
-      const result = await bridge.call<{ hidden: number[] }>("hide_apps", {
-        pids: appsToHide(list.apps, policy.grants, hostPids),
-      })
-      hidden = result.hidden
-    } catch (error) {
-      auditCore({ kind: "error", method: "hide_apps", message: error instanceof Error ? error.message : String(error) })
-    }
-  }
-  hiddenPids = hidden
-  auditCore({ kind: "session_start", sessionID: policy.sessionID, hiddenApps: hidden.length, escStop })
-}
-
-/** Disarm Esc and bring back every app this session hid. */
-async function endSession(reason: string): Promise<void> {
-  if (!activeSessionKey) return
-  activeSessionKey = undefined
-  const pids = hiddenPids
-  hiddenPids = []
-  if (bridge.running) {
-    await bridge.call("set_stop_armed", { armed: false }).catch(() => undefined)
-    if (pids.length) await bridge.call("unhide_apps", { pids }).catch(() => undefined)
-  }
-  auditCore({ kind: "session_end", reason, restoredApps: pids.length })
-}
-
-/** The user pressed Esc: the helper has already blocked input. End the session
- *  for good: revoke its grants and lock so nothing runs until a new approval. */
-bridge.onEvent = (event) => {
-  if (event.event !== "user_stop") return
-  const policy = loadPolicy()
-  stoppedSessionKey = sessionKey(policy) ?? activeSessionKey
-  if (policy.sessionID) revokeSession(policy.sessionID)
-  auditCore({ kind: "user_stop", sessionID: policy.sessionID, at: event.at })
-  void endSession("user_stop")
-}
-
-// Notice a release (computer_ctl_release, CLI --release, lock expiry) and restore hidden apps.
-const sessionWatcher = setInterval(() => {
-  if (!activeSessionKey) return
-  if (sessionKey(loadPolicy()) !== activeSessionKey) void endSession("session_released")
-}, 1500)
-sessionWatcher.unref()
-
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    void endSession("server_exit").finally(() => process.exit(0))
-  })
-}
+installSessionLifecycle(bridge)
 
 /** A ref call without a stateId uses the latest observation (actions report a fresh one). */
 const REF_METHODS = new Set(["click_ref", "ax_action", "edit_text", "element_text", "open_item_in_app"])
@@ -539,7 +387,7 @@ function isPress(params: Record<string, unknown>): boolean {
   return typeof params.action === "string" && /^(ax)?press$/i.test(params.action)
 }
 
-type ExpectedItem = { stateId: string; ref: string; name: string }
+
 
 async function guardedCall<T>(method: string, rawParams: Record<string, unknown> = {}, expected?: ExpectedItem): Promise<T> {
   if (method !== "ax_action" || !isPress(rawParams)) return guardedCallOnce<T>(method, rawParams, expected)
@@ -630,14 +478,14 @@ async function guardedCallInner<T>(
   if (isGated(method)) {
     if (policy.taskReleased) throw new Error("Screen control was released for this task. Wait for a new user message.")
     if (windowInput && policy.grants.length) {
-      windowTarget = await resolveWindowTarget(params.windowId, policy, method === "window_action" && params.action === "close")
+      windowTarget = await windowTools.resolveWindowTarget(params.windowId, policy, method === "window_action" && params.action === "close")
       const expectedWindow = params.expectedWindow as { pid: number; title: string } | undefined
       if (expectedWindow && (windowTarget.pid !== expectedWindow.pid || windowTarget.title !== expectedWindow.title)) {
         throw new Error("The helper window changed since it was opened. Check the current window list.")
       }
     }
     const targets = windowInput ? (windowTarget ? [windowTarget.app] : []) : await targetsFor(method, params)
-    const access = windowTarget?.oneWindowClose ? { grants: [oneWindowCloseGrant(windowTarget.app)] } : policy
+    const access = windowTarget?.oneWindowClose ? { grants: [windowTools.oneWindowCloseGrant(windowTarget.app)] } : policy
     const decision = decide(method, params, targets, access)
     if (!decision.ok) {
       auditCore({
@@ -662,10 +510,10 @@ async function guardedCallInner<T>(
     }
     signal?.throwIfAborted()
     const key = sessionKey(policy)
-    if (key && key === stoppedSessionKey) {
+    if (isStoppedSession(key)) {
       throw new Error("stopped_by_user: the user pressed Esc. Ask the user to approve a new session.")
     }
-    if (INPUT_METHODS.has(method) || APP_METHODS.has(method)) await beginSession(policy)
+    if (INPUT_METHODS.has(method) || APP_METHODS.has(method)) await beginSession(bridge, policy)
     // Safety gate v2: one decision per input action, from the live screen.
     if (INPUT_METHODS.has(method)) {
       if (method !== "press_key") typingInList = await guardListItems(method, params, policy, inputApp) === true
@@ -749,13 +597,13 @@ async function guardedCallInner<T>(
       if (typeof stateId === "string" && pid) {
         stateApps.set(stateId, pid)
         lastStateId = stateId
-        if (stateApps.size > 100) stateApps.delete(stateApps.keys().next().value ?? "")
+        if (stateApps.size > MAX_STATE_APPS) stateApps.delete(stateApps.keys().next().value ?? "")
         const nodes = (result as { nodes?: unknown }).nodes
         if (Array.isArray(nodes)) {
           rawStates.set(stateId, nodes as TreeNode[])
-          if (rawStates.size > 20) rawStates.delete(rawStates.keys().next().value ?? "")
+          if (rawStates.size > MAX_RAW_STATES) rawStates.delete(rawStates.keys().next().value ?? "")
           stateRefs.set(stateId, indexRefs(nodes as AXNode[]))
-          if (stateRefs.size > 20) stateRefs.delete(stateRefs.keys().next().value ?? "")
+          if (stateRefs.size > MAX_STATE_REFS) stateRefs.delete(stateRefs.keys().next().value ?? "")
         }
       }
     }
@@ -766,7 +614,7 @@ async function guardedCallInner<T>(
     const observed = result as { outcome?: string; verified?: boolean }
     if (typeof typed === "string" && typed.trim() && observed.verified !== false) {
       typedTexts.add(typed.toLowerCase())
-      if (typedTexts.size > 200) typedTexts.delete(typedTexts.values().next().value ?? "")
+      if (typedTexts.size > MAX_TYPED_TEXTS) typedTexts.delete(typedTexts.values().next().value ?? "")
     }
     const ok = observed.outcome !== "not_applied" && observed.verified !== false && (method !== "edit_text" || observed.verified === true)
     watchdog.record(actionSignature(method, params), ok)
@@ -1114,7 +962,7 @@ function text(value: unknown) {
 function failure(error: unknown) {
   const raw = error instanceof Error ? error.message : String(error)
   const message = /stale state/i.test(raw) ? "Stale state: the screen changed. Call computer_observe and use a fresh ref." : raw
-  return { content: [{ type: "text" as const, text: `computer-use error: ${message}` }], isError: true }
+  return { content: [{ type: "text" as const, text: `computer-use error: ${message}` }], isError: true as const }
 }
 
 async function resolvePid(appName?: string): Promise<number> {
@@ -1128,60 +976,9 @@ async function resolvePid(appName?: string): Promise<number> {
   return match.pid
 }
 
-interface TreeNode {
-  ref: string
-  role: string
-  title?: string
-  value?: string
-  children?: string[]
-  [key: string]: unknown
-}
-
-function formatTree(nodes: TreeNode[], roots: string[]): string {
-  const byRef = new Map(nodes.map((node) => [node.ref, node]))
-  const lines: string[] = []
-
-  function walk(ref: string, depth: number, seen: Set<string>): void {
-    if (seen.has(ref)) return
-    seen.add(ref)
-    const node = byRef.get(ref)
-    if (!node) return
-    const label = node.title || node.value || ""
-    lines.push(`${"  ".repeat(depth)}${node.ref} [${node.role}] ${label}`.trimEnd())
-    for (const child of node.children ?? []) walk(child, depth + 1, seen)
-  }
-
-  for (const root of roots) walk(root, 0, new Set())
-  return lines.length ? lines.join("\n") : "(no accessibility elements found for this app)"
-}
-
-interface Snapshot {
-  /** Raw tree: stays in this process (gate, target checks). Never sent to the model. */
-  nodes: TreeNode[]
-  roots: string[]
-  focusedRoot?: string
-  text: string
-  /** What the model saw: the skeleton. Diffs and text checks use this. */
-  view: TreeNode[]
-  viewText: string
-}
-
 // Snapshots let the server verify what changed after an action without
 // relying on the model to judge whether it worked.
 const snapshots = new Map<string, Snapshot>()
-
-function snapshotKey(node: TreeNode): string {
-  return `${node.role}|${node.title ?? ""}|${node.value ?? ""}`
-}
-
-function diffSnapshots(before: Snapshot, after: Snapshot) {
-  const beforeKeys = new Set(before.nodes.map(snapshotKey))
-  const afterKeys = new Set(after.nodes.map(snapshotKey))
-  return {
-    added: after.nodes.filter((node) => !beforeKeys.has(snapshotKey(node))).map(snapshotKey),
-    removed: before.nodes.filter((node) => !afterKeys.has(snapshotKey(node))).map(snapshotKey),
-  }
-}
 
 server.registerTool(
   "computer_permissions",
@@ -1237,7 +1034,6 @@ function clearWorkingState(pid?: number) {
 }
 
 /** A screenshot helps when the app's structure is missing or controls need a visual cue. */
-const FEW_ELEMENTS = 8
 function describesItsScreen(view: TreeNode[]): boolean {
   return view.filter((node) => node.role && node.role !== "AXGroup" && node.role !== "AXUnknown").length >= FEW_ELEMENTS
 }
@@ -1246,7 +1042,6 @@ function describesItsScreen(view: TreeNode[]): boolean {
 const CONTROL_ROLES = new Set([
   "AXButton", "AXRadioButton", "AXCheckBox", "AXMenuButton", "AXPopUpButton", "AXColorWell", "AXSegmentedControl", "AXTab",
 ])
-const UNNAMED_FOR_PICTURE = 3
 function unnamedControls(view: TreeNode[]): number {
   const named = (value: unknown) => typeof value === "string" && value.trim() !== "" && value !== HIDDEN
   return view.filter(
@@ -1304,7 +1099,10 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     bundleID: appInfo?.bundleId,
     version: appInfo?.version,
   }
-  const view = skeletonNodes(result.nodes, currentScope(), typedByAgent)
+  const view = skeletonNodes(result.nodes, currentScope(), typedByAgent, {
+    textMode: privateTextMode(),
+    focusedRoot: result.focusedRoot,
+  })
   const tree = formatTree(view, result.roots)
   setObservation(appRef, {
     axSignature: axSignature(result.nodes),
@@ -1326,7 +1124,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     view,
     viewText: tree,
   })
-  if (snapshots.size > 40) snapshots.delete(snapshots.keys().next().value ?? "")
+  if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value ?? "")
   latestStateByPid.set(pid, result.stateId)
   lastObservedPid = pid
   observeOptionsByPid.set(pid, { maxDepth: options.maxDepth, maxNodes: options.maxNodes })
@@ -1395,8 +1193,6 @@ const withBudget = (value: unknown) => {
 
 /** After an action, report what changed on screen, so the model does not need a separate look.
  *  Waits briefly for the app to settle (at most about half a second). Free: no extra step. */
-const SETTLE_MS = [150, 350]
-const MAX_CHANGE_LINES = 40
 async function withChanges(result: unknown, params: Record<string, unknown>) {
   const base = (result && typeof result === "object" ? result : { result }) as Record<string, unknown>
   if (base.dryRun) return withBudget(base)
@@ -1408,7 +1204,7 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
     if (!pid) return withBudget(base)
     const beforeId = latestStateByPid.get(pid)
     const before = beforeId ? snapshots.get(beforeId) : undefined
-    const options = observeOptionsByPid.get(pid) ?? { maxDepth: 10, maxNodes: 400 }
+    const options = observeOptionsByPid.get(pid) ?? DEFAULT_OBSERVE
     let after: Observed | undefined
     let diff = { added: [] as TreeNode[], removed: [] as TreeNode[] }
     for (const wait of SETTLE_MS) {
@@ -1769,256 +1565,17 @@ server.registerTool(
   },
 )
 
-interface PointInfo {
-  found: boolean
-  x: number
-  y: number
-  role?: string
-  title?: string
-  description?: string
-  value?: string
-}
-
-async function pointInfo(frameId: string, x: number, y: number): Promise<PointInfo> {
-  return guardedCall<PointInfo>("element_at_point", { frameId, x, y })
-}
-
-/** The model already knows this text is on screen: it was in the latest observation it was
- *  shown, or it is the label it just found by text search (`found`). */
-function alreadySeen(expect: string, found?: string): boolean {
-  const needle = expect.toLowerCase().trim()
-  if (!needle) return false
-  if (found && found.toLowerCase().includes(needle)) return true
-  const latest = lastStateId ? snapshots.get(lastStateId) : undefined
-  return !!latest?.viewText.toLowerCase().includes(needle)
-}
-
-function matchesExpect(info: PointInfo, expect: string, found?: string): boolean {
-  const needle = expect.toLowerCase()
-  // Hidden text is no oracle: match what the model may see. The real text is compared only for
-  // text the model already knows is there (typed it, saw it, or just found it), so a yes or no
-  // reveals nothing new.
-  const visible = shieldResult("element_at_point", info, currentScope()) as PointInfo
-  return (
-    [visible.role, visible.title, visible.description, visible.value].some((value) =>
-      value?.toLowerCase().includes(needle),
-    ) ||
-    ((typedByAgent(expect) || alreadySeen(expect, found)) &&
-      [info.title, info.description, info.value].some((value) => value?.toLowerCase().includes(needle)))
-  )
-}
-
-/** Text search needs a screenshot frame. Without one, capture the main display (free: not a step). */
-async function frameOrCapture(frameId: string | undefined): Promise<string> {
-  if (frameId) return frameId
-  const captured = await insideWait.run(true, () =>
-    guardedCall<{ frame: { frameId: string } }>("capture_display", { maxDimension: 1400 }),
-  )
-  return captured.frame.frameId
-}
-
-const gridInfo = new Map<string, { rows: number; columns: number; width: number; height: number }>()
-let lastGridFrame: string | undefined
-
-server.registerTool(
-  "computer_find_text",
-  {
-    description:
-      "Find on-screen text by label using OCR and return its center in screenshot pixels. Text-based grounding: no pixel counting needed. Without frameId it captures the screen itself and returns the frameId.",
-    inputSchema: {
-      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
-      query: z.string().optional().describe("The text to look for on screen, e.g. Appearance."),
-      text: z.string().optional().describe("Same as query."),
-      exact: z.boolean().default(false),
-      maxResults: z.number().int().default(5),
-    },
-  },
-  async ({ frameId: given, query: asked, text: alias, exact, maxResults }) => {
-    try {
-      const frameId = await frameOrCapture(given)
-      const query = asked ?? alias
-      if (!query) throw new Error("Pass `query`: the text to look for.")
-      const found = await guardedCall<{ matches: Array<{ text: string }> }>("find_text", { frameId, query, exact, maxResults })
-      return text({ ...found, frameId, matches: shieldMatches(found.matches ?? [], query) })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_click_text",
-  {
-    description:
-      "Click the center of a text label found by OCR. Optionally verify the AX element under that point before clicking.",
-    inputSchema: {
-      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
-      query: z.string().describe("The text to look for on screen, e.g. Appearance."),
-      exact: z.boolean().default(false),
-      index: z.number().int().default(0),
-      expect: z.string().optional().describe("Required text in the AX element under the point."),
-      button: z.enum(["left", "right", "middle"]).default("left"),
-      count: z.number().int().default(1),
-      modifiers: z.array(z.string()).default([]),
-    },
-  },
-  async ({ frameId: given, query, exact, index, expect, button, count, modifiers }) => {
-    try {
-      const frameId = await frameOrCapture(given)
-      const found = await guardedCall<{
-        matches: Array<{ text: string; x: number; y: number; confidence: number }>
-      }>("find_text", { frameId, query, exact, maxResults: index + 1 })
-      const match = found.matches[index]
-      if (!match) {
-        return failure(`No match for "${query}" on screen.`)
-      }
-      if (expect) {
-        const info = await pointInfo(frameId, match.x, match.y)
-        if (!info.found || !matchesExpect(info, expect, query)) {
-          return failure(
-            `Refusing to click: expected "${expect}" under the label, found ${JSON.stringify(shieldResult("element_at_point", info, currentScope()))}.`,
-          )
-        }
-      }
-      await guardedCall("click", {
-        frameId, x: match.x, y: match.y, button, count, modifiers, label: query,
-      })
-      return withChanges({ clicked: { ...match, text: query }, verified: Boolean(expect) }, {})
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_grid",
-  {
-    description:
-      "For apps that do not name their controls: a screenshot with a labeled grid (A1, B2, ...). Then click a cell with computer_click_cell. Captures the screen itself when no frameId is given.",
-    inputSchema: {
-      frameId: z.string().optional().describe("A frame from a capture. Leave out to capture the screen now."),
-      rows: z.number().int().default(6),
-      columns: z.number().int().default(6),
-    },
-  },
-  async ({ frameId: given, rows, columns }) => {
-    try {
-      const frameId = await frameOrCapture(given)
-      const result = await guardedCall<{ screenshot: string; frame: Record<string, unknown> }>(
-        "grid", { frameId, rows, columns },
-      )
-      const frame = result.frame as { frameId: string; pixelWidth: number; pixelHeight: number }
-      gridInfo.set(frame.frameId, { rows, columns, width: frame.pixelWidth, height: frame.pixelHeight })
-      lastGridFrame = frame.frameId
-      return {
-        content: [
-          { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}` },
-          { type: "image" as const, data: result.screenshot, mimeType: "image/png" },
-        ],
-      }
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_click_cell",
-  {
-    description: "Click the center of a labeled grid cell, e.g. 'C4', from computer_grid.",
-    inputSchema: {
-      frameId: z.string().optional().describe("The grid's frame. Default: the latest grid."),
-      cell: z.string().describe("Label like A1 or C4."),
-      expect: z.string().optional(),
-      button: z.enum(["left", "right", "middle"]).default("left"),
-      count: z.number().int().default(1),
-    },
-  },
-  async ({ frameId: given, cell, expect, button, count }) => {
-    try {
-      const frameId = given ?? lastGridFrame ?? ""
-      const info = gridInfo.get(frameId)
-      if (!info) return failure("Unknown grid frame. Call computer_grid first.")
-      const parsed = cell.trim().toUpperCase().match(/^([A-Z])(\d+)$/)
-      if (!parsed) return failure(`Invalid cell label "${cell}". Use A1 style labels.`)
-      const column = parsed[1].charCodeAt(0) - 65
-      const row = Number(parsed[2]) - 1
-      if (column >= info.columns || row >= info.rows || row < 0) {
-        return failure(`Cell ${cell} is outside the ${info.columns}x${info.rows} grid.`)
-      }
-      const x = (column + 0.5) * (info.width / info.columns)
-      const y = (row + 0.5) * (info.height / info.rows)
-      if (expect) {
-        const below = await pointInfo(frameId, x, y)
-        if (!below.found || !matchesExpect(below, expect)) {
-          return failure(
-            `Refusing to click cell ${cell}: expected "${expect}", found ${JSON.stringify(shieldResult("element_at_point", below, currentScope()))}.`,
-          )
-        }
-      }
-      await guardedCall("click", { frameId, x, y, button, count, label: cell })
-      return withChanges({ clickedCell: cell, x, y }, {})
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_verify_point",
-  {
-    description:
-      "Read the AX element under a screenshot coordinate before clicking. Return whether it matches an expected label.",
-    inputSchema: {
-      frameId: z.string(),
-      x: z.number(),
-      y: z.number(),
-      expect: z.string().optional(),
-    },
-  },
-  async ({ frameId, x, y, expect }) => {
-    try {
-      const info = await pointInfo(frameId, x, y)
-      return text({
-        ...(shieldResult("element_at_point", info, currentScope()) as PointInfo),
-        matchesExpect: expect ? matchesExpect(info, expect) : undefined,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_click_verified",
-  {
-    description:
-      "Two-phase click: verify the element under the point matches `expect`, and only then click. Mismatches never send input.",
-    inputSchema: {
-      frameId: z.string(),
-      x: z.number(),
-      y: z.number(),
-      expect: z.string(),
-      button: z.enum(["left", "right", "middle"]).default("left"),
-      count: z.number().int().default(1),
-      modifiers: z.array(z.string()).default([]),
-    },
-  },
-  async ({ frameId, x, y, expect, button, count, modifiers }) => {
-    try {
-      const info = await pointInfo(frameId, x, y)
-      if (!info.found || !matchesExpect(info, expect)) {
-        return failure(
-          `Refusing to click: expected "${expect}" under (${x}, ${y}), found ${JSON.stringify(shieldResult("element_at_point", info, currentScope()))}.`,
-        )
-      }
-      await guardedCall("click", { frameId, x, y, button, count, modifiers, label: expect })
-      return text({ clicked: true, verifiedElement: shieldResult("element_at_point", info, currentScope()) })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
+registerVisualTools({
+  server,
+  guardedCall,
+  runInsideWait: (run) => insideWait.run(true, run),
+  withChanges,
+  text,
+  failure,
+  currentScope,
+  typedByAgent,
+  latestViewText: () => (lastStateId ? snapshots.get(lastStateId)?.viewText : undefined),
+})
 
 server.registerTool(
   "computer_diff",
@@ -2173,8 +1730,8 @@ server.registerTool(
       dryRun: policy.dryRun,
       sessionID: policy.sessionID ?? null,
       grants: policy.grants,
-      sessionActive: !!activeSessionKey,
-      hiddenApps: hiddenPids.length,
+      sessionActive: !!activeSessionKey(),
+      hiddenApps: hiddenAppCount(),
       escStop: bridge.running ? await bridge.call("stop_status").catch(() => null) : null,
     })
   },
@@ -2194,141 +1751,18 @@ server.registerTool(
   },
 )
 
-const windowStateSchema = z.object({
-  windowId: z.number().int().describe("Current window ID."),
-  pid: z.number().int().describe("Owning process ID."),
-  state: z.enum(["normal", "minimized", "maximized", "full_screen", "unknown"]).default("unknown"),
-  focused: z.boolean().optional().describe("Whether this is the focused window of the foreground app, when known."),
-  displayId: z.number().int().nullable().default(null).describe("Display containing most of the window, or null if unknown or off-screen."),
-  x: z.number().optional(), y: z.number().optional(),
-  width: z.number().optional(), height: z.number().optional(),
+
+const windowTools = createWindowTools({
+  server,
+  bridge,
+  budget: sessionBudget,
+  guardedCallOnce,
+  text,
+  failure,
+  clearWorkingState,
+  taskOpenedWindows,
 })
-const windowEntrySchema = windowStateSchema.extend({ owner: z.string(), title: z.string() })
-const windowListSchema = z.object({ windows: z.array(windowEntrySchema.extend({
-  actionable: z.boolean().describe("Whether the window has matched controls and app-level access. The live safety gate still checks each action."),
-  closeAccess: z.enum(["available", "confirmation_required", "unavailable"])
-    .describe("confirmation_required means this exact window can be requested without approving the app."),
-})) })
-const nativeWindowListSchema = z.object({ windows: z.array(windowEntrySchema.extend({ accessible: z.boolean().optional(), canClose: z.boolean().optional() })) })
-const windowIdSchema = z.number().int().positive().max(0xffffffff).describe("ID of the exact window from computer_list_windows.")
-const windowOutcomeSchema = z.object({
-  outcome: z.enum(["applied", "unchanged", "adjusted", "closed", "needs_user", "not_applied", "dry_run"])
-    .describe("adjusted: the app applied different bounds; needs_user: wait for the user; not_applied: the requested change could not be verified."),
-  window: windowStateSchema.nullable().describe("Observed state; null for a closed window or a dry run."),
-  message: z.string().optional(),
-})
-const windowResultSchema = windowOutcomeSchema.extend({
-  windowId: windowIdSchema,
-  budgetLeft: z.object({ steps: z.number().int().nullable(), seconds: z.number().int().nullable() }),
-})
-
-server.registerTool(
-  "computer_list_windows",
-  {
-    title: "List desktop windows",
-    description: "List desktop windows, including minimized or full-screen windows of approved macOS apps. Check actionable and closeAccess before choosing a window ID.",
-    inputSchema: z.strictObject({ pid: z.number().int().positive().optional().describe("Only list windows of this process ID from computer_list_apps.") }),
-    outputSchema: windowListSchema,
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  },
-  async ({ pid }) => {
-    try {
-      const policy = loadPolicy()
-      const apps = process.platform === "darwin" && policy.grants.length && !policy.taskReleased
-        ? (await bridge.call<{ apps: RunningApp[] }>("list_apps")).apps : []
-      const approvedPids = approvedWindowPids(apps, policy)
-      const closeOnlyPids = apps.filter((app) => !approvedPids.includes(app.pid) && canRequestWindowClose(app)).map(({ pid }) => pid)
-      const params = process.platform === "darwin" ? { includeState: true, approvedPids, closeOnlyPids, pid } : {}
-      const listed = nativeWindowListSchema.parse(await bridge.call("list_windows", params))
-      const windows = listed.windows.filter((window) => pid === undefined || window.pid === pid).map(({ accessible, canClose, ...window }) => {
-        const app = apps.find(({ pid }) => pid === window.pid)
-        const canAct = (action: string) => !!app && accessible === true && decide("window_action", { action }, [app], policy).ok
-        const approved = approvedPids.includes(window.pid)
-        const closable = canClose === true && canAct("close")
-        const canRequest = canClose === true && !approved && closeOnlyPids.includes(window.pid)
-        return { ...window, title: shieldWindowTitle(window.title) ?? "", owner: maskSecrets(window.owner),
-          actionable: closable || canAct("focus") || canAct("minimize"),
-          closeAccess: closable ? "available" : canRequest ? "confirmation_required" : "unavailable" }
-      })
-      const data = windowListSchema.parse({ windows })
-      return { ...text(data), structuredContent: data }
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-async function applyWindow(method: string, params: { windowId: number } & Record<string, unknown>, signal: AbortSignal) {
-  const output = await guardedCallOnce<z.input<typeof windowOutcomeSchema> | { dryRun: true }>(method, params, undefined, signal)
-  const result = windowResultSchema.parse({
-    ...("dryRun" in output ? { outcome: "dry_run", window: null, message: "Dry run: no window changes were made." } : output),
-    windowId: params.windowId,
-    budgetLeft: sessionBudget.remaining,
-  })
-  if (result.message) result.message = maskSecrets(result.message)
-  if (params.action === "focus" && result.outcome !== "dry_run") {
-    if (result.window?.focused && result.window.windowId === params.windowId) clearWorkingState(result.window.pid)
-    else if (result.outcome !== "not_applied") {
-      result.outcome = "not_applied"
-      result.message = "The requested window was not verified in front."
-    }
-  }
-  if (result.outcome === "closed") {
-    const tracked = taskOpenedWindows.get(params.windowId)
-    if (tracked) tracked.closed = true
-  }
-  return result
-}
-
-async function runWindowTool(method: string, params: { windowId: number } & Record<string, unknown>, signal: AbortSignal) {
-  try {
-    const result = await applyWindow(method, params, signal)
-    return { ...text(result), structuredContent: result, ...(result.outcome === "not_applied" ? { isError: true } : {}) }
-  } catch (error) {
-    return failure(error)
-  }
-}
-
-if (process.platform === "darwin") {
-  server.registerTool("computer_window_action", {
-    title: "Manage one window",
-    description: "Manage a macOS window by ID. Use computer_focus to bring it forward. For an unapproved window marked confirmation_required, Close requests one-time approval to close just that window. needs_user means wait for the user to resolve the dialog.",
-    inputSchema: z.strictObject({
-      windowId: windowIdSchema,
-      action: z.enum(["focus", "minimize", "restore", "maximize", "enter_full_screen", "exit_full_screen", "close"]),
-    }),
-    outputSchema: windowResultSchema,
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-  }, (params, { signal }) => runWindowTool("window_action", params, signal))
-
-  server.registerTool("computer_set_window_bounds", {
-    title: "Move or resize a window",
-    description: "Move or resize one approved macOS window by ID. Supply at least one of x, y, width, or height. Coordinates are global top-left points and may be negative. The tool tries to preserve omitted values and reports the actual bounds if the app limits the change.",
-    inputSchema: z.strictObject({
-      windowId: windowIdSchema,
-      x: z.number().min(-1_000_000).max(1_000_000).optional().describe("Left edge in global points."),
-      y: z.number().min(-1_000_000).max(1_000_000).optional().describe("Top edge in global points."),
-      width: z.number().min(1).max(1_000_000).optional().describe("Outer width in points."),
-      height: z.number().min(1).max(1_000_000).optional().describe("Outer height in points."),
-    }).refine(({ x, y, width, height }) => [x, y, width, height].some((value) => value !== undefined), {
-      message: "Specify at least one of x, y, width, or height.",
-    }),
-    outputSchema: windowResultSchema,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, (params, { signal }) => runWindowTool("set_window_bounds", params, signal))
-
-  server.registerTool("computer_place_window", {
-    title: "Tile or place a window",
-    description: "Put one approved macOS window in a half or corner of the usable display, or center it at its current size. Supply a displayId from computer_list_displays to place it on another monitor. Defaults to the window's display, or the main display if it is off-screen.",
-    inputSchema: z.strictObject({
-      windowId: windowIdSchema,
-      placement: z.enum(["center", "left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]),
-      displayId: z.number().int().positive().max(0xffffffff).optional().describe("Target display ID from computer_list_displays."),
-    }),
-    outputSchema: windowResultSchema,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, (params, { signal }) => runWindowTool("place_window", params, signal))
-}
+windowTools.register()
 
 server.registerTool(
   "computer_capture_window",
@@ -2429,7 +1863,7 @@ server.registerTool(
           let seen: Observed | undefined
           for (const wait of [300, 600, 900]) {
             await sleep(wait)
-            seen = await insideWait.run(true, () => observeApp(running.pid, running.name, { maxDepth: 10, maxNodes: 400 }))
+            seen = await insideWait.run(true, () => observeApp(running.pid, running.name, DEFAULT_OBSERVE))
             if (describesItsScreen(seen.view)) break
           }
           if (seen) {
@@ -2491,7 +1925,7 @@ server.registerTool("computer_focus", {
 }, async ({ windowId, appName, pid }, { signal }) => {
   if (windowId !== undefined) {
     if (process.platform !== "darwin") return failure("Focusing an exact window ID requires macOS. Pass an appName or pid.")
-    return runWindowTool("window_action", { windowId, action: "focus" }, signal)
+    return windowTools.runWindowTool("window_action", { windowId, action: "focus" }, signal)
   }
   try {
     return await focusTool(pid ?? await resolvePid(appName), signal)
@@ -2500,7 +1934,6 @@ server.registerTool("computer_focus", {
   }
 })
 
-const READ_CHUNK = 2000
 
 server.registerTool(
   "computer_read_text",
@@ -2591,13 +2024,13 @@ async function namedListItem(name: string, targetPID: number, appName?: string) 
   // An item can have several AX nodes (row, cell, name). Count it once and never
   // pick an index on the user's behalf.
   const latest = latestStateByPid.get(targetPID)
-  const options = observeOptionsByPid.get(targetPID) ?? { maxDepth: 10, maxNodes: 400 }
+  const options = observeOptionsByPid.get(targetPID) ?? DEFAULT_OBSERVE
   let stateId = latest && latest === lastStateId && snapshots.has(latest) ? latest : (await observeApp(targetPID, appName, options)).stateId
   let matches = matchingItems(snapshots.get(stateId)!, targets, finder)
   if (finder && !matches.length && (options.maxDepth < 12 || options.maxNodes < 800)) {
     // A small model-facing observation can omit a row that Finder can still select.
     stateId = (await observeApp(targetPID, appName, {
-      maxDepth: Math.max(options.maxDepth, 12), maxNodes: Math.max(options.maxNodes, 800),
+      maxDepth: Math.max(options.maxDepth, DEEP_OBSERVE.maxDepth), maxNodes: Math.max(options.maxNodes, DEEP_OBSERVE.maxNodes),
     })).stateId
     matches = matchingItems(snapshots.get(stateId)!, targets, finder)
   }
@@ -2640,7 +2073,7 @@ async function findOpenWindow(policy: Policy, name: string, mode: ItemMode, pid?
 }
 
 async function waitForOpenWindow(policy: Policy, name: string, mode: ItemMode, timeoutMs: number, pid?: number, fileURL?: string, signal?: AbortSignal) {
-  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 30_000)
+  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), MAX_WAIT_MS)
   do {
     signal?.throwIfAborted()
     const result = await findOpenWindow(policy, name, mode, pid, fileURL)
@@ -2750,7 +2183,7 @@ server.registerTool(
       let stateId = latest
       let matches = latest ? find(snapshots.get(latest)?.view ?? []) : []
       if (!matches.length) {
-        const fresh = await insideWait.run(true, () => observeApp(target, appName, observeOptionsByPid.get(target) ?? { maxDepth: 10, maxNodes: 400 }))
+        const fresh = await insideWait.run(true, () => observeApp(target, appName, observeOptionsByPid.get(target) ?? DEFAULT_OBSERVE))
         stateId = fresh.stateId
         matches = find(fresh.view)
       }
@@ -2815,7 +2248,7 @@ async function openItemInApp(name: string, mode: ItemMode, appName: string | und
 
   const destination = mode === "preview" ? sourcePID : opened.pid
   const menuPreview = mode === "preview" && opened.dispatchedVia === "finder_quick_look_menu"
-  const wait = Math.min(Math.max(timeoutMs, 0), 30_000)
+  const wait = Math.min(Math.max(timeoutMs, 0), MAX_WAIT_MS)
   const deadline = Date.now() + wait
   let window = await waitForOpenWindow(policy, label, mode, menuPreview ? Math.min(wait, 800) : wait, destination, opened.fileURL, signal)
   if (!window && menuPreview && Date.now() < deadline) {
@@ -2897,7 +2330,7 @@ async function verifyDocument(document: z.output<typeof documentCheck>, policy: 
   if (!namesTarget(document.name, taskScope(policy.task, policy.targets, policy.clarifiedTargets))) {
     throw new Error("Only a document named in the user's request may be verified.")
   }
-  const { app, token } = await resolveWindowTarget(document.windowId, policy)
+  const { app, token } = await windowTools.resolveWindowTarget(document.windowId, policy)
   if (!token) throw new Error("The document must be open in an approved app with an accessible window.")
   const access = decide("activate_app", {}, [app], policy)
   if (!access.ok) throw new Error(access.message)
@@ -2942,7 +2375,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
           return failure("The final preview must be of a named file in approved Finder.")
         }
       } else if (windowId) {
-        const target = await resolveWindowTarget(windowId, policy)
+        const target = await windowTools.resolveWindowTarget(windowId, policy)
         const access = decide("window_action", { action: "focus" }, [target.app], policy)
         if (!access.ok) return failure(access.message)
         if (!target.token) return failure("The result window cannot be verified. Choose an accessible window from computer_list_windows.")
@@ -2959,7 +2392,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
           closedWindowIds.push(id)
           continue
         }
-        const result = await applyWindow("window_action", { windowId: id, action: "close", expectedWindow }, signal)
+        const result = await windowTools.applyWindow("window_action", { windowId: id, action: "close", expectedWindow }, signal)
         if (result.outcome !== "closed") {
           return { ...withBudget({ verified: false, closedWindowIds, cleanup: result, document: checked }), isError: true }
         }
@@ -2968,11 +2401,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
 
       // Restore hidden apps before the final focus check so release doesn't disturb the result.
       requireCurrentTask(policy)
-      const hidden = hiddenPids
-      if (hidden.length) {
-        await bridge.call("unhide_apps", { pids: hidden })
-        if (hiddenPids === hidden) hiddenPids = []
-      }
+      await restoreHiddenApps(bridge)
       let focused
       if (finderPid && preview) {
         const front = await focusApp(finderPid, signal)
@@ -2980,7 +2409,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
         const opened = await openItemInApp(preview.name, "preview", undefined, finderPid, 5000, signal)
         if ("window" in opened) focused = opened.window
       } else if (windowId) {
-        const result = await applyWindow("window_action", { windowId, action: "focus" }, signal)
+        const result = await windowTools.applyWindow("window_action", { windowId, action: "focus" }, signal)
         if (result.window?.focused === true && result.window.windowId === windowId) focused = result.window
       }
       requireCurrentTask(policy)
@@ -3006,7 +2435,7 @@ server.registerTool(
   async ({ query, exact, timeoutMs, intervalMs }) => {
     try {
       return await asOneStep(async () => {
-      const deadline = Date.now() + Math.min(timeoutMs, 30_000)
+      const deadline = Date.now() + Math.min(timeoutMs, MAX_WAIT_MS)
       let lastTexts: string[] = []
       while (Date.now() < deadline) {
         const shot = await guardedCall<{ screenshot: string; frame: { frameId: string } }>(
@@ -3069,7 +2498,7 @@ server.registerTool(
   async ({ titleContains, ownerContains, timeoutMs, intervalMs }) => {
     try {
       return await asOneStep(async () => {
-      const deadline = Date.now() + Math.min(timeoutMs, 30_000)
+      const deadline = Date.now() + Math.min(timeoutMs, MAX_WAIT_MS)
       const needleTitle = titleContains?.toLowerCase() ?? ""
       const needleOwner = ownerContains?.toLowerCase() ?? ""
       while (Date.now() < deadline) {
@@ -3092,243 +2521,8 @@ server.registerTool(
   },
 )
 
-server.registerTool(
-  "computer_record_start",
-  {
-    description: "Start frame-based recording of the main display into a directory.",
-    inputSchema: {
-      directory: z.string().default("/tmp/computer-use-frames"),
-      fps: z.number().int().default(10),
-    },
-  },
-  async ({ directory, fps }) => {
-    try {
-      return text(await guardedCall("record_start", { directory, fps }))
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_record_stop",
-  { description: "Stop the active screen recording.", inputSchema: {} },
-  async () => {
-    try {
-      return text(await guardedCall("record_stop"))
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_record_status",
-  { description: "Report whether a screen recording is active.", inputSchema: {} },
-  async () => {
-    try {
-      return text(await bridge.call("record_status"))
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_record_render",
-  {
-    description:
-      "Render recorded PNG frames into an mp4 with ffmpeg. Use after record_stop.",
-    inputSchema: { output: z.string().default("/tmp/computer-use-session.mp4") },
-  },
-  async ({ output }) => {
-    try {
-      return text(await guardedCall("record_render", { output }))
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_replay",
-  {
-    description:
-      "Replay recorded actions from core-audit.jsonl. Dry-run by default; set confirm:true to execute. Replay stops at typed text or window management commands that need a fresh window ID. Every executed step passes the live approval gate.",
-    inputSchema: {
-      limit: z.number().int().default(50),
-      delayMs: z.number().int().default(100),
-      dryRun: z.boolean().default(true),
-      confirm: z.boolean().default(false),
-    },
-  },
-  async ({ limit, delayMs, dryRun, confirm }) => {
-    try {
-      const steps = readCoreAudit()
-        .filter((entry) => typeof entry.method === "string")
-        .slice(-Math.max(1, limit))
-        .map((entry) => ({
-          method: entry.method as string,
-          params: (entry.params ?? {}) as Record<string, unknown>,
-          ts: entry.ts,
-        }))
-      if (dryRun || !confirm) {
-        return text({ dryRun: true, plannedSteps: steps.length, steps })
-      }
-      const results: Array<Record<string, unknown>> = []
-      for (const step of steps) {
-        const blocked = WINDOW_INPUT_METHODS.has(step.method)
-          ? "Window IDs are temporary. Use computer_list_windows and call the window tool with a current ID."
-          : hasRedacted(step.params) ? "Typed text is not stored in the audit log, so this step cannot be replayed." : undefined
-        if (blocked) {
-          results.push({ ...step, ok: false, error: blocked })
-          break
-        }
-        try {
-          const result = await guardedCall<Record<string, unknown>>(step.method, step.params)
-          results.push({ ...step, ok: true, result: shieldResult(step.method, result, currentScope()) })
-        } catch (error) {
-          results.push({
-            ...step,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          })
-          break
-        }
-        await sleep(delayMs)
-      }
-      return text({ dryRun: false, executed: results.length, results })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_recall",
-  {
-    description:
-      "Recall up to 3 verified past cases for this app and intent. Returns a short text block suitable for context.",
-    inputSchema: {
-      intent: z.string(),
-      app: z.string().optional(),
-      bundleID: z.string().optional(),
-      appVersion: z.string().optional().describe("Override the current app version, e.g. to simulate an update."),
-      k: z.number().int().default(3),
-    },
-  },
-  async ({ intent, app, bundleID, appVersion, k }) => {
-    try {
-      let resolvedVersion: string | undefined
-      if (app) {
-        const list = await bridge.call<{
-          apps: Array<{ name: string; bundleId?: string; version?: string }>
-        }>("list_apps")
-        resolvedVersion = list.apps.find(
-          (entry) =>
-            entry.name.toLowerCase() === app.toLowerCase() ||
-            (bundleID && entry.bundleId === bundleID),
-        )?.version
-      }
-      const observed = getObservation(app)
-      const cases = recall(
-        {
-          intent,
-          app,
-          bundleID,
-          appVersion: appVersion ?? resolvedVersion,
-          fingerprint: {
-            ocrText: observed?.fingerprint.ocrText,
-            axSignature: observed?.fingerprint.axSignature,
-          },
-          k,
-        },
-        loadExperiences(),
-      )
-      return text({
-        text: summarize(cases),
-        cases: cases.map(({ record, score, reasons }) => ({
-          app: record.app,
-          intent: record.intent,
-          choice: record.choice,
-          score,
-          reasons,
-          evidenceID: record.evidenceID,
-        })),
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_remember",
-  {
-    description:
-      "Write a verified experience to memory. Requires an evidenceID from computer_expect/computer_diff.",
-    inputSchema: {
-      intent: z.string(),
-      evidenceID: z.string(),
-      app: z.string().optional(),
-    },
-  },
-  async ({ intent, evidenceID, app }) => {
-    try {
-      const result = rememberFromEvidence({ intent, evidenceID, app })
-      if (!result.ok) return failure(new Error(result.error ?? "Memory write rejected."))
-      return text({ written: true, id: result.record?.id, app: result.record?.app })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_memory_stats",
-  { description: "Report memory counts and per-app breakdown.", inputSchema: {} },
-  async () => {
-    try {
-      return text(memoryStats())
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_memory_compact",
-  { description: "Prune expired, duplicate, and over-cap memory records.", inputSchema: {} },
-  async () => {
-    try {
-      return text(compactMemory())
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
-
-server.registerTool(
-  "computer_memory_forget",
-  {
-    description: "Forget memory records for an app or intent. Requires confirm:true.",
-    inputSchema: {
-      app: z.string().optional(),
-      intent: z.string().optional(),
-      confirm: z.boolean().default(false),
-    },
-  },
-  async ({ app, intent, confirm }) => {
-    if (!confirm) {
-      return failure(new Error("Set confirm:true to forget memory records."))
-    }
-    try {
-      return text({ removed: forgetMemory({ app, intent }) })
-    } catch (error) {
-      return failure(error)
-    }
-  },
-)
+registerRecordingTools({ server, bridge, guardedCall, text, failure, currentScope })
+registerMemoryTools({ server, bridge, text, failure })
 
 server.registerTool(
   "computer_handoff_browser",

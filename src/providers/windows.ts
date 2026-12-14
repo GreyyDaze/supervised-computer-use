@@ -8,7 +8,6 @@
  */
 
 import { spawnSync } from "node:child_process"
-import fs from "node:fs"
 import { pathToFileURL } from "node:url"
 
 import {
@@ -20,6 +19,7 @@ import {
   frameMetadata,
   intParam,
   newFrameId,
+  planZoom,
   pngBase64,
   pointFor,
   readPngDimensions,
@@ -29,11 +29,13 @@ import {
   requireInt,
   requireString,
   resolveBinary,
+  scaledSize,
   serve,
   stringArrayParam,
   stringParam,
   tempPng,
   textLength,
+  zoomedFrame,
   type Frame,
   type Params,
 } from "./protocol.ts"
@@ -160,19 +162,11 @@ function maybeScale(
   maxDimension: number | undefined,
 ): { file: string; width: number; height: number; temporary: boolean } {
   const dimensions = readPngDimensions(source)
-  if (
-    maxDimension === undefined ||
-    maxDimension <= 0 ||
-    Math.max(dimensions.width, dimensions.height) <= maxDimension
-  ) {
-    return { file: source, width: dimensions.width, height: dimensions.height, temporary: false }
-  }
-  const scale = maxDimension / Math.max(dimensions.width, dimensions.height)
-  const width = Math.max(1, Math.round(dimensions.width * scale))
-  const height = Math.max(1, Math.round(dimensions.height * scale))
+  const size = scaledSize(dimensions.width, dimensions.height, maxDimension)
+  if (!size.scaled) return { file: source, width: size.width, height: size.height, temporary: false }
   const out = tempPng("scaled")
-  cropScalePng(source, out, 0, 0, dimensions.width, dimensions.height, width, height)
-  return { file: out, width, height, temporary: true }
+  cropScalePng(source, out, 0, 0, dimensions.width, dimensions.height, size.width, size.height)
+  return { file: out, width: size.width, height: size.height, temporary: true }
 }
 
 /* ---------------------------------------------------------------- screens */
@@ -270,52 +264,23 @@ function zoom(
   maxDimension: number | undefined,
 ): { screenshot: string; frame: Record<string, unknown> } {
   const frame = frames.require(frameId)
-  if (
-    width <= 0 ||
-    height <= 0 ||
-    x < 0 ||
-    y < 0 ||
-    x + width > frame.pixelWidth ||
-    y + height > frame.pixelHeight
-  ) {
-    throw new ProviderError(
-      "bad_request",
-      `Zoom region must be inside frame ${frame.frameId} (${frame.pixelWidth}x${frame.pixelHeight}).`,
-    )
-  }
-  if (!frame.sourcePath || !fs.existsSync(frame.sourcePath)) {
-    throw new ProviderError("not_found", "The source image for this frame is no longer available.")
-  }
-
-  const sourceDimensions = readPngDimensions(frame.sourcePath)
-  const scaleX = sourceDimensions.width / frame.pixelWidth
-  const scaleY = sourceDimensions.height / frame.pixelHeight
-  const cropX = Math.max(0, Math.round(x * scaleX))
-  const cropY = Math.max(0, Math.round(y * scaleY))
-  const cropWidth = Math.max(1, Math.min(sourceDimensions.width - cropX, Math.round(width * scaleX)))
-  const cropHeight = Math.max(1, Math.min(sourceDimensions.height - cropY, Math.round(height * scaleY)))
-
+  const plan = planZoom(frame, x, y, width, height)
   const cropped = tempPng("zoom")
-  cropScalePng(frame.sourcePath, cropped, cropX, cropY, cropWidth, cropHeight, cropWidth, cropHeight)
+  cropScalePng(
+    frame.sourcePath!,
+    cropped,
+    plan.crop.x,
+    plan.crop.y,
+    plan.crop.width,
+    plan.crop.height,
+    plan.crop.width,
+    plan.crop.height,
+  )
   const scaled = maybeScale(cropped, maxDimension)
   const screenshot = pngBase64(scaled.file)
   if (scaled.temporary) removeFile(scaled.file)
 
-  const pointWidth = frame.pointWidth * (width / frame.pixelWidth)
-  const pointHeight = frame.pointHeight * (height / frame.pixelHeight)
-  const next: Frame = {
-    frameId: newFrameId(),
-    displayId: frame.displayId,
-    pixelWidth: scaled.width,
-    pixelHeight: scaled.height,
-    pointWidth,
-    pointHeight,
-    pixelsPerPoint: pointWidth > 0 ? scaled.width / pointWidth : 1,
-    originX: frame.originX + x / frame.pixelsPerPoint,
-    originY: frame.originY + y / frame.pixelsPerPoint,
-    capturedAt: capturedAtNow(),
-    sourcePath: cropped,
-  }
+  const next = zoomedFrame(frame, plan, scaled, cropped)
   frames.put(next)
   return { screenshot, frame: frameMetadata(next) }
 }
