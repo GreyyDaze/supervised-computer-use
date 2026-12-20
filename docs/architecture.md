@@ -55,7 +55,7 @@ The MCP server the agent talks to. It exposes the `computer_*` tools and owns ev
 |---|---|
 | `index.ts` | The composition root: creates the server and the bridge, holds the action pipeline and shared state, wires the safety check, registers the remaining tools, and connects the transport |
 | `bridge.ts` | Speaks the line-based JSON protocol to one long-lived helper process, matches replies to requests, handles timeouts and crashes |
-| `security.py` (`security.ts`) | The policy the server enforces: approved apps, the access table, which methods need approval, the pure `decide()` function, audit writing, safe output paths |
+| `security.ts` | The policy the server enforces: approved apps, the access table, which methods need approval, the pure `decide()` function, audit writing, safe output paths |
 | `gate.ts` | The safety check's pure decision: never / secret / commit-point rules, modes, and the human dialog |
 | `shield.ts` | What the model may see: text hiding, task scope, item labels, secret masking, result filtering |
 | `accessibility-index.ts` | Turns one AX tree into per-ref facts (role, text, ancestors, flags) |

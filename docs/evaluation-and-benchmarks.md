@@ -9,7 +9,7 @@ npm test          # node --test test/*.test.ts
 npm run typecheck # TypeScript type check
 ```
 
-Current result: **202 tests, all passing**, and the type check is clean.
+Current result: **203 tests, all passing**, and the type check is clean.
 
 The tests are behavioral, not just smoke tests. They cover:
 
@@ -28,8 +28,8 @@ The tests are behavioral, not just smoke tests. They cover:
 
 Two of these are recent proof additions:
 
-- **Guard correctness** (`test/guard.test.ts`): with no approval, every gated operation in the protocol is refused, and after approving one app every gated operation reaching another app is still refused - both as pure decisions over the complete gated method set, and through the running MCP server for representative tools.
-- **Method consistency** (`test/methods.test.ts`): the operation list is one source of truth, and the sets used by the safety checks, the batch allow-list and the portable providers must all name real protocol operations. It already caught six operations that the Swift helper implements but the list was missing.
+- **Guard correctness** (`test/core/guard.test.ts`): with no approval, every gated operation in the protocol is refused, and after approving one app every gated operation reaching another app is still refused - both as pure decisions over the complete gated method set, and through the running MCP server for representative tools.
+- **Method consistency** (`test/core/methods.test.ts`): the operation list is one source of truth, and the sets used by the safety checks, the batch allow-list and the portable providers must all name real protocol operations. It already caught six operations that the Swift helper implements but the list was missing.
 
 ## 2. Full project verification
 
@@ -160,7 +160,7 @@ The following were not measured:
 ```bash
 npm install
 npm run build:native   # once, needs Xcode Command Line Tools
-npm test               # 202 tests
+npm test               # 203 tests
 npm run typecheck
 node test/benchmarks/memory-bench.ts
 node test/benchmarks/efficiency-bench.ts
