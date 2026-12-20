@@ -94,6 +94,8 @@ Observations are structural by default: refs, roles, states, control names. Text
 
 Screenshots follow the same idea: all text is blacked out on the Mac before the image is sent. When the user's request names a document, text can be painted back only inside that document's frontmost window, after geometry checks (no dialogs, no toolbars, no sidebars, no covered areas, no secure fields) and after the secret filter approves each box.
 
+Text the agent typed itself is shown back, so it can verify its own input. A user can optionally set `COMPUTER_USE_PRIVATE_TEXT=frontmost` to show text in the frontmost window of the app being observed; the default stays strict. Secure fields and detected secrets remain hidden in every mode.
+
 ## 7. Secret handling
 
 Recognized before anything reaches the model, memory or a log:
