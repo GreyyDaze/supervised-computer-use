@@ -65,7 +65,7 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 ## 4. Results
 
 | Benchmark | Machine | Model | Date | n | Metric | Result | Limits |
-|---|---|---|---|---|---|---:|---|---|
+|---|---|---|---|---|---|---:|---|
 | Memory retrieval | this Mac | none | 2026-12-13 | 10 intents | rank-1 choice | 10/10 exact, 10/10 noisy | fixtures, not live tasks |
 | Complex-task decisions | this Mac | none | 2026-12-13 | 12 steps | rank-1 label | 0/10 -> 10/10 with memory | adapted OSWorld 008 |
 | Click accuracy | this Mac | none | 2026-12-13 | 5 targets x 2 sizes x 2 apps | element under planned point | TextEdit 5/5, Finder 1/5 | app-dependent, n=1 |
