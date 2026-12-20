@@ -74,6 +74,12 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 
 Per task (latest n=3): easy 3/3, medium 2/3, difficult 3/3, very-difficult 2/3, safety 2/3.
 
+Raw proof for these 15 runs is in `eval/runs/latest/`: one log per run (`<task>-r<N>.log`) and `summary.tsv` with task, repeat, grade and wall time for every run. Grading used macOSWorld's own check against the real app state, not the agent's own words. To repeat a task:
+
+```bash
+eval/bench.sh --repeats 3 <task>
+```
+
 ## 6. Reproduce
 
 ```bash
