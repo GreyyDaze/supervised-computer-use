@@ -21,7 +21,7 @@ It reduces risk. It does not remove it. Watch it while it works.
 
 - **App-by-app approval.** The agent asks for named apps. You allow or deny them for the session. Browsers and trading apps are view-only. Terminals and code editors are click-only. Password managers are always refused.
 - **A check before every action.** A safety check looks at what is really on screen before each input. It refuses permission changes, purchases and sign-ins. It hands password fields to you. It asks you before risky actions such as send, delete or submit, depending on the mode you choose.
-- **Private by default.** The agent sees the structure of an app - buttons, labels, refs - not what you wrote. Text is shown only for an item your request names, and only while that item is open. Recognized secrets (keys, tokens, card numbers, passwords) are masked.
+- **Private by default.** The agent sees the structure of an app - buttons, labels, refs - not what you wrote. By default, text is shown only for an item your request names, and only while that item is open. Recognized secrets (keys, tokens, card numbers, passwords) are masked. An opt-in setting can show the frontmost window's text.
 - **Verified results.** After an action, the system reads the screen again and reports what changed. The agent must check the result before saying a task is done.
 - **Window control.** List windows, focus or move one, resize it, place it on a display, or close it - with one-time consent for a single window when the app is not approved.
 - **Budgets and a stuck detector.** Optional step and time limits, and a block after the same action fails three times. Only you can start a new budget.
@@ -325,7 +325,7 @@ Grading uses AppleScript, so macOS asks once to let your terminal control Notes,
 
 ## 9. Benchmarks and Results
 
-These are small, reproducible measurements; they do not measure end-to-end task success.
+These are small, reproducible measurements. The end-to-end results with a live model are reported in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md).
 
 ### Memory retrieval
 
@@ -349,11 +349,10 @@ Run: `node test/benchmarks/efficiency-bench.ts`. The task's decision structure i
 | Stale cases rejected after the policy change | 2/2 | 2/2 |
 | Average context tokens per step | 0 | 76.0 |
 
-### Interpretation and limits
+### Interpretation
 
-- They measure retrieval and label choice, not whether a person completes a GUI task.
-- No live model was used in these two benchmarks, and the OSWorld task was adapted, not run in its original environment. A separate live-model end-to-end run is reported in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md).
-- The full written reports, with method and limitations, are in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md).
+- These two benchmarks measure retrieval and label choice, not whether a person completes a GUI task.
+- No live model was used in them, and the OSWorld task was adapted, not run in its original environment. The live-model end-to-end runs are in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md), which also has the full method and per-run evidence.
 
 Reproduce:
 
@@ -376,11 +375,7 @@ node test/benchmarks/efficiency-bench.ts
 - Computer use is slower than an API call or a shell command. Prefer those when they exist.
 - The built-in evaluation is small: five tasks with a live model (n=3 each) plus fixture-based benchmarks.
 
-### Next steps
-
-- A model-driven, end-to-end comparison of runs with and without memory.
-- More evaluation runs across apps, and on the Linux and Windows providers.
-- A short demo showing a task, approval and Esc in practice.
+- **Next steps.** A full memory A/B with a live model, more runs across apps and on the Linux and Windows providers.
 
 ## Further documentation
 
