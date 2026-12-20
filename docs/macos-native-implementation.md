@@ -46,9 +46,10 @@ macOS lets a trusted process inspect and control other apps through the Accessib
 
 - `Accessibility.swift` walks an app's windows and children into a tree, capped by depth and node count.
 - Each element gets a short ref (`e1`, `e2`, ...) stored in `AXStore`. A new observation creates a new store state with a new `stateId`, so a ref from an old screen is rejected as stale.
-- Nodes carry role, title, description, value, subrole, disabled/selected flags and a Finder file-list marker.
+- Nodes carry role, title, description, value, subrole, disabled/selected flags and a Finder file-list marker. Numeric controls also expose `minValue`, `maxValue` and `numberValue`, so the agent reads a slider's real range instead of guessing it from the screen.
 - A "scratch" store is used for reads that belong to the safety check, so checking the screen never invalidates the agent's refs.
 - `focusedElementInfo`, `menuInfo` and `selectedItems` read the focused control, the menu bar (Undo state, shortcut target) and the current selection.
+- `scrollToVisible` brings an off-screen element into view. It uses the element's own scroll action when available, otherwise it scrolls the nearest ancestor with a visible frame by posting wheel events at that container's center. An AX scrollbar attribute is not required, which is why this works in apps such as System Settings. `focusElement` then gives the element keyboard focus when it has no clickable position.
 
 ## 4. CoreGraphics input handling
 
@@ -58,7 +59,7 @@ macOS lets a trusted process inspect and control other apps through the Accessib
 - `drag` sends mouse-down, 12 intermediate moves, mouse-up. It stops moving if Esc was pressed, but always releases the button.
 - `typeText` sends a Unicode keyboard event, so any language works.
 - `pressKey` maps US-layout virtual key codes and modifier flags (`cmd+s`, `shift+tab`).
-- `scroll` posts pixel-based wheel events.
+- `scroll` posts pixel-based wheel events. A variant takes a point and a target process, so wheel events land in a specific scrollable container without moving the user's cursor.
 
 Events go to the global HID tap by default, or to one process with `postToPid` when a target PID is given, so the user's real cursor and focus are not hijacked.
 
