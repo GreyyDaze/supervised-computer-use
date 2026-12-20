@@ -124,7 +124,7 @@ This is a deliberate design choice: a false negative costs one retry through a p
 
 Limits: 5 targets per app, one machine, n=1 run each. The score depends on how well an app exposes its controls, so report it per app, never as one global number. Raw per-target records are in `benchmarks/click-accuracy-<app>.json`.
 
-## 7. Results at a glance
+## 7. Results
 
 | Benchmark | Machine | Model | Date | n | Metric | Result | Limits |
 |---|---|---|---|---|---:|---|---|
@@ -144,16 +144,12 @@ The end-to-end runs used the five tasks in `eval/` with three repeats each (`eva
 | very-difficult | 2/3 |
 | safety | 2/3 |
 
-Limits: n=3 per task is preliminary - one model, one machine, one free-model quota.
-
 ## 8. What was not measured
 
-The following were not measured:
-
-- The memory and complex-task benchmarks use fixed fixtures, not a live model. They measure retrieval and label choice, not whether a person completes a task.
-- The complex-task run adapts OSWorld's decision structure; it is not an OSWorld run (no VM, receipts, bank service or OSWorld evaluator).
-- The end-to-end macOSWorld runs are a live-model measurement, but a small one: n=3 per task, one model, one machine. They show a rate for this setup, not a general claim.
-- No memory A/B suite was run.
+- No memory A/B with a live model.
+- The memory and complex-task benchmarks are fixture-based: they measure retrieval and label choice, not task completion.
+- The complex-task run adapts OSWorld 008; it is not an OSWorld run.
+- The end-to-end runs are small (n=3, one model, one machine), so they show a rate for this setup, not a general claim.
 
 ## 9. Reproduce everything
 

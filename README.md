@@ -382,6 +382,14 @@ node test/benchmarks/efficiency-bench.ts
 - More evaluation runs across apps, and on the Linux and Windows providers.
 - A short demo showing a task, approval and Esc in practice.
 
+## Further documentation
+
+- [Architecture](./docs/architecture.md) - components, one action's lifecycle, the TypeScript-Swift bridge
+- [Safety and security](./docs/safety-and-security.md) - approvals, levels, the safety gate, privacy, threat model
+- [macOS native implementation](./docs/macos-native-implementation.md) - the Swift helper and its macOS APIs
+- [Integrations and usage](./docs/integrations-and-usage.md) - tools, adapters, providers, memory, settings
+- [Evaluation and benchmarks](./docs/evaluation-and-benchmarks.md) - tests, tasks, results, reproduction
+
 ## 11. License
 
 MIT. See [LICENSE](./LICENSE).
