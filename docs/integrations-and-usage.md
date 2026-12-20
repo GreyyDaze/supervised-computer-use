@@ -20,7 +20,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 
 **See and act**
 - `computer_launch_app` - open an app by name or bundle id; returns its first screen
-- `computer_observe` - the app's accessibility tree: refs, roles, control names (never people's text); attaches a screenshot when controls have no names
+- `computer_observe` - the app's accessibility tree: refs, roles, control names and content text (secrets masked); attaches a screenshot when controls have no names
 - `computer_press` - press a control by its visible name; `open: true` verifies and opens a uniquely named item
 - `computer_click_ref` - click an element by ref from the latest screen
 - `computer_ax_action` - `press`, `set_value` or `confirm` on a ref
@@ -31,15 +31,15 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_grid` / `computer_click_cell` - a labeled grid for apps that do not name their controls
 
 **Verify**
-- `computer_expect` - is the expected text on screen (and the forbidden text absent)?
+- `computer_expect` - is the expected text on screen (and the forbidden text absent)? Pass `table` for exact row/cell structure.
 - `computer_diff` - compare two observed states
 - `computer_wait_for_text` / `computer_wait_for_window` - poll until it appears
 
 **Files and documents**
 - `computer_open_item` - open a named Finder item in `edit`, `preview` (Quick Look) or `default` mode
-- `computer_read_text` - read one element's text, only for an item the request names
+- `computer_read_text` - read one non-secret element's text in chunks
 - `computer_edit_text` - replace exact text inside one editable field
-- `computer_finish_task` - verify a named document, close task-opened helper windows, leave the result window in front
+- `computer_finish_task` - verify the bound document window's content (requires `document` with `windowId` and `includes` or `table`; `name` is optional, so untitled windows work), close task-opened helper windows, leave the result window in front
 
 **Windows and screens**
 - `computer_list_windows` / `computer_list_displays` / `computer_list_apps` / `computer_frontmost_app`
@@ -134,8 +134,6 @@ Set these in the environment your agent starts the server with:
 | `COMPUTER_USE_TIMEOUT_MS` | not set | Starting time limit in milliseconds |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | Extra apps to black out in screenshots |
-| `COMPUTER_USE_SCREENSHOT_TEXT` | `target` | `none`, `target` or `all` for screenshot text reveal |
-| `COMPUTER_USE_PRIVATE_TEXT` | `target` | `target` or `frontmost`: whether observations also show the frontmost window's text (secrets and secure fields stay hidden) |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions without doing them |
 | `COMPUTER_USE_TOOLS` | all | `core` for the main tool set |
 | `COMPUTER_USE_SESSION_ID` | adapter default | Session id used by the policy tools |

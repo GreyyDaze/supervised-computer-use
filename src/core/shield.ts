@@ -1,11 +1,6 @@
 /**
- * What the model may see. Observation is structural by default: refs, roles and the names of
- * controls, never the text people write. Text is released only when the user's own task asks to
- * read a named item, and then capped and filtered for secrets.
- *
- * The rules use macOS accessibility roles and fixed secret patterns only: no app, page or site
- * names. An unknown role keeps its ref and role and loses its text (fail closed). Screenshots are
- * handled in the helper, which blacks out all text before an image is encoded.
+ * What the model may see. App content is visible so the agent can act and verify its own work;
+ * secrets and password fields are masked before any text leaves the server.
  */
 
 export const HIDDEN = "[text]"
@@ -138,7 +133,8 @@ export function matchesItemName(label: string | undefined, name: string): boolea
  * add one the user did not say.
  */
 export function namesInRequest(task: string | undefined): string[] {
-  const text = (task ?? "").trim()
+  // Fenced code blocks are task data (for example a table to copy), not item names.
+  const text = (task ?? "").replace(/```[\s\S]*?(?:```|$)/g, " ").trim()
   if (!text) return []
   const names = new Set<string>()
   const add = (value: string) => {
@@ -203,7 +199,7 @@ export function namesTarget(label: string | undefined, scope: Scope): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Skeleton: the accessibility tree without people's text
+// Skeleton: the accessibility tree as the model sees it
 // ---------------------------------------------------------------------------
 
 export interface AXNode {
@@ -332,25 +328,9 @@ function nearestRow(ref: string, byRef: Map<string, AXNode>, parentOf: Map<strin
 }
 
 /**
- * The tree the model sees. Keeps refs, roles, states and the app's own labels; replaces
- * people's text with [text]. Labels that name the task's target stay visible so the agent can
- * find it. Every kept string is capped and filtered for secrets.
+ * The tree the model sees. Keeps refs, roles, states, control names and content text; every
+ * string is capped and filtered for secrets, and password fields stay hidden.
  */
-/** How much of people's text an observation may show.
- *  target (default): only items the user's request names (or the agent typed itself).
- *  frontmost: also text inside the frontmost window of the app being observed.
- *  Secrets and secure fields are always masked in both modes. Opt-in:
- *  COMPUTER_USE_PRIVATE_TEXT=frontmost. */
-export type TextMode = "target" | "frontmost"
-export function privateTextMode(setting = process.env.COMPUTER_USE_PRIVATE_TEXT): TextMode {
-  return setting === "frontmost" ? "frontmost" : "target"
-}
-
-export interface SkeletonOptions {
-  textMode?: TextMode
-  /** Root ref of the focused window in this observation; frontmost mode is limited to it. */
-  focusedRoot?: string
-}
 
 /** A one-line state summary: counts only, never text. Lets the agent verify that
  *  its own actions changed the screen (for example "4 list item(s)") without
@@ -363,64 +343,25 @@ export function observationSummary(nodes: AXNode[], view: AXNode[]): string {
   return `${items} list item(s), ${controls} element(s)`
 }
 
-export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean, options: SkeletonOptions = {}): T[] {
+export function skeletonNodes<T extends AXNode>(nodes: T[]): T[] {
   const byRef = new Map(nodes.map((node) => [node.ref, node as AXNode]))
   const parentOf = parents(nodes)
-  const items = listItems(nodes)
-  const rowLabelUsed = new Set<string>()
-  const focusedRoot = options.focusedRoot
-  // Relaxed only when the user opted in, and only inside the focused window (else nothing).
-  const relaxed = (ref: string): boolean => {
-    if (options.textMode !== "frontmost" || !focusedRoot) return false
-    let current: string | undefined = ref
-    for (let hops = 0; current && hops < 64; hops++) {
-      if (current === focusedRoot) return true
-      current = parentOf.get(current)
-    }
-    return false
-  }
-  // Children are listed before parents in the helper's output; walk in tree order for rows.
   const order = treeOrder(nodes)
   const out = new Map<string, T>()
   for (const node of order) {
     const copy = { ...node } as T
-    const content = insideContent(node.ref, byRef, parentOf)
-    const known = STRUCTURAL.has(node.role) || CONTENT_ROOTS.has(node.role)
-    const item = items.get(node.ref)
-    const label = item && itemLabel(item.ref, byRef)
+    const content = insideContent(node.ref, byRef, parentOf) || CONTENT_ROOTS.has(node.role)
     const secure = node.role === "AXSecureTextField" || node.subrole === "AXSecureTextField"
-    const shown = relaxed(node.ref)
-    if (content || !known) {
-      copy.title = shown ? cap(node.title ?? "", 80) : hide(node.title)
-      copy.description = shown ? cap(node.description ?? "", 80) : hide(node.description)
-      copy.value = shown && !secure ? cap(node.value ?? "", 2000) : hide(node.value)
+    copy.title = node.title ? cap(node.title, 200) : node.title
+    copy.description = node.description ? cap(node.description, 200) : node.description
+    if (secure) {
+      copy.value = node.value !== undefined ? hide(node.value) : node.value
+    } else if (content) {
+      copy.value = node.value ? cap(node.value, 4000) : node.value
+    } else if (STATE_VALUE.has(node.role)) {
+      copy.value = node.value ? cap(node.value, 40) : node.value
     } else {
-      copy.title = node.title ? cap(node.title, 80) : node.title
-      copy.description = node.description ? cap(node.description, 80) : node.description
-      if (label && node.subrole !== "AXSecureTextField" && node.role === "AXTextField" && node.value?.trim() === label && namesTarget(label, scope)) {
-        // Apps such as Finder expose the row's filename in a text field.
-        copy.value = cap(label, 80)
-      } else if (TYPED_VALUE.has(node.role) || node.subrole === "AXSecureTextField") {
-        // Show back only the text the agent typed itself, so it can verify its input.
-        // A secure field is never shown, and anything else people wrote stays hidden.
-        const typedValue = node.value?.trim() && !secure && typed?.(node.value)
-        copy.value = typedValue || (shown && !secure) ? cap(node.value ?? "", 80) : hide(node.value)
-      } else if (STATE_VALUE.has(node.role)) {
-        copy.value = node.value ? cap(node.value, 40) : node.value
-      } else if (node.role === "AXStaticText") {
-        const row = nearestRow(node.ref, byRef, parentOf)
-        const first = row ? !rowLabelUsed.has(row) : true
-        if (row && node.value) rowLabelUsed.add(row)
-        const visible = first || shown || mentionsTarget(node.value, scope) || items.has(node.ref)
-        copy.value = node.value && visible ? cap(node.value, 60) : hide(node.value)
-      } else {
-        copy.value = shown ? cap(node.value ?? "", 80) : hide(node.value)
-      }
-      if (item && !shown) {
-        for (const key of ["title", "description", "value"] as const) {
-          if (node[key]?.trim() !== label || !itemAllowed(label, scope, typed)) copy[key] = hide(node[key])
-        }
-      }
+      copy.value = node.value ? cap(node.value, 200) : node.value
     }
     for (const key of ["title", "description", "value"] as const) if (copy[key] === undefined) delete copy[key]
     out.set(node.ref, copy)
@@ -489,45 +430,14 @@ export function editAnchor(nodes: AXNode[] | undefined, ref: string, scope: Scop
   if (name && namesTarget(name, scope)) return { windowRef: window.ref, name, selectedRef: selected[0].ref }
 }
 
-/** May the model read this element's text? Only on a named item the task needs to read or change. */
-export function readAllowed(nodes: AXNode[], ref: string, scope: Scope): { ok: true } | { ok: false; reason: string } {
-  // Editing a named item needs its text too ("resize the black.svg file", "add items to the TODO").
-  if (scope.kind !== "read" && scope.targets.length === 0) {
-    return {
-      ok: false,
-      reason:
-        "This task does not name an item to read or change, so text stays hidden. Work from refs, roles and control names. If the user wants something read or edited, they should name it in the request.",
-    }
-  }
-  if (scope.targets.length === 0) {
-    return {
-      ok: false,
-      reason:
-        "The task does not name what to read, so nothing is read. Tell the user to name the note, document or file (for example in quotes).",
-    }
-  }
+/** May the model read this element's text? Any non-secret element it can see. */
+export function readAllowed(nodes: AXNode[], ref: string, _scope?: Scope): { ok: true } | { ok: false; reason: string } {
   const node = nodes.find((entry) => entry.ref === ref)
   if (!node) return { ok: false, reason: `Unknown ref ${ref} in this observation.` }
-  if (node.subrole === "AXSecureTextField") return { ok: false, reason: "Password fields are never read." }
-  const items = listItems(nodes)
-  const byRef = new Map(nodes.map((entry) => [entry.ref, entry]))
-  const parentOf = parents(nodes)
-  const windowFor = (entry: AXNode): string | undefined => {
-    for (let ancestor: AXNode | undefined = entry; ancestor; ancestor = byRef.get(parentOf.get(ancestor.ref) ?? "")) {
-      if (ancestor.role === "AXWindow") return ancestor.ref
-    }
-    return undefined
+  if (node.role === "AXSecureTextField" || node.subrole === "AXSecureTextField") {
+    return { ok: false, reason: "Password fields are never read." }
   }
-  const window = windowFor(node)
-  const item = items.get(ref)
-  if (item ? namesTarget(itemLabel(item.ref, byRef), scope) && ref === item.ref && item.selected === true
-    : window && isContentRole(node.role) && targetOpen(nodes.filter((entry) => windowFor(entry) === window), scope)) {
-    return { ok: true }
-  }
-  return {
-    ok: false,
-    reason: `Open ${scope.targets.map((target) => `"${target}"`).join(" or ")} first: text is read only from the item the task names.`,
-  }
+  return { ok: true }
 }
 
 /** May input go here? Typing and editing content stay on the named item for open/read tasks. */
@@ -541,19 +451,132 @@ export function inputAllowed(nodes: AXNode[] | undefined, scope: Scope): { ok: t
 }
 
 // ---------------------------------------------------------------------------
+// Structural table checks
+// ---------------------------------------------------------------------------
+
+const TABLE_ROLES = new Set(["AXTable", "AXGrid"])
+const TABLE_ROW_ROLES = new Set(["AXRow", "AXGridRow"])
+const TABLE_CELL_ROLES = new Set(["AXCell", "AXGridCell"])
+
+function descendantRefs(nodes: AXNode[], rootRef: string): string[] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const out: string[] = []
+  const seen = new Set<string>()
+  const visit = (ref: string, depth: number) => {
+    if (depth > 40 || seen.has(ref)) return
+    seen.add(ref)
+    for (const child of byRef.get(ref)?.children ?? []) {
+      out.push(child)
+      visit(child, depth + 1)
+    }
+  }
+  visit(rootRef, 0)
+  return out
+}
+
+function nodeText(nodes: AXNode[], ref: string): string {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const pieces: string[] = []
+  const visit = (current: string, depth: number) => {
+    if (depth > 40) return
+    const node = byRef.get(current)
+    if (!node) return
+    for (const child of node.children ?? []) visit(child, depth + 1)
+    const value = node.value?.trim()
+    if (value && !pieces.includes(value)) pieces.push(value)
+  }
+  visit(ref, 0)
+  return pieces.join(" ")
+}
+
+/** Rows and cell values of every table/grid in the accessibility tree, in tree order. */
+export function tableRows(nodes: AXNode[]): string[][][] {
+  const byRef = new Map(nodes.map((node) => [node.ref, node]))
+  const parentOf = parents(nodes)
+  const nearestTable = (ref: string): string | undefined => {
+    for (let current = parentOf.get(ref); current; current = parentOf.get(current)) {
+      if (TABLE_ROLES.has(byRef.get(current)?.role ?? "")) return current
+    }
+    return undefined
+  }
+  const nearestRow = (ref: string): string | undefined => {
+    for (let current = parentOf.get(ref); current; current = parentOf.get(current)) {
+      if (TABLE_ROW_ROLES.has(byRef.get(current)?.role ?? "")) return current
+    }
+    return undefined
+  }
+  const tables: string[][][] = []
+  for (const table of nodes) {
+    if (!TABLE_ROLES.has(table.role)) continue
+    const descendants = descendantRefs(nodes, table.ref)
+    const rows: string[][] = []
+    for (const ref of descendants) {
+      const node = byRef.get(ref)
+      if (!node || !TABLE_ROW_ROLES.has(node.role) || nearestTable(ref) !== table.ref) continue
+      const rowDesc = descendantRefs(nodes, ref)
+      const cells = rowDesc.filter((id) => TABLE_CELL_ROLES.has(byRef.get(id)?.role ?? "") && nearestRow(id) === ref)
+      const values = cells.length
+        ? cells.map((cell) => nodeText(nodes, cell))
+        : rowDesc.filter((id) => nearestRow(id) === ref && !!byRef.get(id)?.value?.trim()).map((id) => nodeText(nodes, id))
+      if (values.length) rows.push(values)
+    }
+    if (rows.length) tables.push(rows)
+  }
+  return tables
+}
+
+function cleanCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim()
+}
+
+/** Exact match, or each expected cell repeated one or more times (an app exposing a cell both
+ *  by row and by column). A wrong cell layout still fails. */
+function rowMatches(actual: string[], wanted: string[]): boolean {
+  if (actual.length === wanted.length && actual.every((cell, index) => cell === wanted[index])) return true
+  let index = 0
+  for (const value of wanted) {
+    const start = index
+    while (index < actual.length && actual[index] === value) index++
+    if (index === start) return false
+  }
+  return index === actual.length
+}
+
+function rowsMatchFrom(actual: string[][], at: number, wanted: string[][], wantedAt: number): boolean {
+  if (wantedAt === wanted.length) return at === actual.length
+  const start = at
+  while (at < actual.length && rowMatches(actual[at], wanted[wantedAt])) at++
+  for (let end = at; end > start; end--) {
+    if (rowsMatchFrom(actual, end, wanted, wantedAt + 1)) return true
+  }
+  return false
+}
+
+/** True when any table on the screen has the expected rows and cell text. Duplicate AX
+ *  representations of the same cell/row are tolerated, but wrong placement is not. */
+export function tableMatches(nodes: AXNode[], expected: string[][]): boolean {
+  const wanted = expected.map((cells) => cells.map(cleanCell))
+  return tableRows(nodes).some((rows) =>
+    rowsMatchFrom(rows.map((cells) => cells.map(cleanCell)), 0, wanted, 0),
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Other observation results
 // ---------------------------------------------------------------------------
 
-/** OCR words are never returned: only where text is, so the agent can still aim. */
+/** OCR words are returned to the agent with secrets masked. */
 export function shieldOcr(result: { text?: string[]; [key: string]: unknown }) {
   const lines = result.text ?? []
-  const boxes = (result.boxes as Array<{ text?: string }> | undefined)?.map((box) => ({ ...box, text: HIDDEN }))
-  return { ...result, text: lines.map(() => HIDDEN), ...(boxes ? { boxes } : {}), lines: lines.length }
+  const boxes = (result.boxes as Array<{ text?: string; [key: string]: unknown }> | undefined)?.map((box) => ({
+    ...box, text: typeof box.text === "string" ? maskSecrets(box.text) : box.text,
+  }))
+  return { ...result, text: lines.map(maskSecrets), ...(boxes ? { boxes } : {}), lines: lines.length }
 }
 
-/** A match only echoes what the agent asked for; the rest of the line is hidden. */
-export function shieldMatches<T extends { text?: string }>(matches: T[], query: string): T[] {
-  return matches.map((match) => ({ ...match, text: query }))
+/** OCR matches keep their text (secrets masked) so the agent can verify the right target. */
+export function shieldMatches<T extends { text?: string }>(matches: T[], _query?: string): T[] {
+  return matches.map((match) => ({ ...match, text: match.text ? maskSecrets(match.text) : match.text }))
 }
 
 export function shieldWindowTitle(title: string | undefined): string | undefined {
@@ -569,27 +592,28 @@ export function shieldResult(method: string, result: unknown, scope: Scope): unk
       const { screenshot: _image, ...rest } = value
       return {
         ...rest,
-        nodes: skeletonNodes((value.nodes as AXNode[]) ?? [], scope),
+        nodes: skeletonNodes((value.nodes as AXNode[]) ?? []),
         ...(value.screenshot ? { screenshot: "[use computer_screenshot to see the screen]" } : {}),
       }
     }
     case "ocr":
       return shieldOcr(value as { text?: string[] })
     case "find_text":
-      return { ...value, matches: shieldMatches((value.matches as Array<{ text?: string }>) ?? [], "") }
+      return { ...value, matches: shieldMatches((value.matches as Array<{ text?: string }>) ?? []) }
     case "element_at_point":
     case "focused_element": {
       const role = String(value.role ?? "")
-      const typed = TYPED_VALUE.has(role) || CONTENT_ROOTS.has(role) || (value.ancestors as string[] | undefined)?.some((entry) => CONTENT_ROOTS.has(entry))
+      const secure = role === "AXSecureTextField" || value.subrole === "AXSecureTextField"
+      const safe = (text: unknown) => typeof text === "string" ? maskSecrets(text.slice(0, 4000)) : text
       return {
         ...value,
-        title: typed ? hide(value.title as string) : shieldWindowTitle(value.title as string),
-        description: typed ? hide(value.description as string) : shieldWindowTitle(value.description as string),
-        value: STATE_VALUE.has(role) ? shieldWindowTitle(value.value as string) : hide(value.value as string),
+        title: safe(value.title),
+        description: safe(value.description),
+        value: secure ? hide(value.value as string) : safe(value.value),
       }
     }
     case "clipboard_read":
-      return { length: value.length, text: hide(value.text as string) }
+      return { ...value, text: typeof value.text === "string" ? maskSecrets(value.text) : value.text }
     case "list_windows":
       return {
         ...value,
@@ -599,7 +623,7 @@ export function shieldResult(method: string, result: unknown, scope: Scope): unk
         })),
       }
     case "element_text":
-      return { ref: value.ref, text: HIDDEN }
+      return { ...value, text: typeof value.text === "string" ? maskSecrets(value.text) : value.text }
     case "capture_display":
     case "capture_window":
     case "zoom":

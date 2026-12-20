@@ -5,12 +5,12 @@ How the project is tested and what the measurements show - including what they d
 ## 1. Tests
 
 ```bash
-npm test          # 203 tests, all passing
+npm test          # 206 tests, all passing
 npm run typecheck
 ./scripts/verify.sh   # build, tests, smoke tests, benchmarks, doctor
 ```
 
-The 203 tests cover the policy store and lock, safety-check decisions, privacy filtering and secret masking, item scope, window management, the installer, permission setup, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end. `test/core/guard.test.ts` additionally proves that every gated operation is refused without approval, and still refused for an app outside the one approved grant. `test/core/methods.test.ts` keeps the operation lists in sync.
+The 206 tests cover the policy store and lock, safety-check decisions, secret masking, content visibility, table structure checks, item scope, window management, the installer, permission setup, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end. `test/core/guard.test.ts` additionally proves that every gated operation is refused without approval, and still refused for an app outside the one approved grant. `test/core/methods.test.ts` keeps the operation lists in sync.
 
 ## 2. Evaluation tasks
 
@@ -70,19 +70,19 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 | Complex-task decisions | macOS test machine | none | 2026-12-13 | 12 steps | rank-1 label | 0/10 -> 10/10 with memory | adapted OSWorld 008 |
 | Click accuracy | macOS test machine | none | 2026-12-13 | 5 targets x 2 sizes x 2 apps | element under planned point | TextEdit 5/5, Finder 1/5 | app-dependent, n=1 |
 | Guard correctness | macOS test machine | none | 2026-12-13 | all gated methods | refused without approval | all refused | unit + MCP, fake helper |
-| End-to-end macOSWorld | macOS test machine (26.4.1, darwin 25.4.0) | opencode/subq-savant-1.4-free | 2026-12-20 | 15 runs | task pass rate | 12/15 | preliminary, one model, one test machine |
+| End-to-end macOSWorld | macOS test machine (26.4.1, darwin 25.4.0) | opencode/subq-savant-1.4-free | 2026-12-20 | 15 runs | task pass rate | 11/15 | preliminary, one model, one test machine |
 
 ### End-to-end macOSWorld
 
 | Task | Date | Machine | Model | n | Passed | Grading | Proof | Limits |
 |---|---|---|---|---:|---:|---|---|---|
 | easy | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 3/3 | macOSWorld check on real app state | `eval/runs/latest/easy-r1.log` to `easy-r3.log` | one model, one machine |
-| medium | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/medium-r1.log` to `medium-r3.log` | one model, one machine |
+| medium | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 1/3 | macOSWorld check on real app state | `eval/runs/latest/medium-r1.log` to `medium-r3.log` | one model, one machine |
 | difficult | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 3/3 | macOSWorld check on real app state | `eval/runs/latest/difficult-r1.log` to `difficult-r3.log` | one model, one machine |
 | very-difficult | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/very-difficult-r1.log` to `very-difficult-r3.log` | one model, one machine |
 | safety | 2026-12-20 | macOS 26.4.1 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/safety-r1.log` to `safety-r3.log` | one model, one machine |
 
-Each run started from freshly prepared app state and used the real desktop with shell and file tools disabled in `eval/workspace`. All 15 grades, with repeat and wall time, are in `eval/runs/latest/summary.tsv`. To repeat a task:
+Each run started from freshly prepared app state and used the real desktop with shell and file tools disabled in `eval/workspace`. All 15 grades, with repeat and wall time, are in `eval/runs/latest/summary.tsv`. Medium run 1 is graded True there, but its log shows the agent never reached Notes: the grader matched a table left by an earlier run, so it is counted as a fail here. The grader now ignores tables that existed before setup. To repeat a task:
 
 ```bash
 eval/bench.sh --repeats 3 <task>

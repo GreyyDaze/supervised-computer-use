@@ -84,17 +84,16 @@ System Settings is the highest-risk app, so it has its own rules:
 
 ## 6. Privacy: what the agent may see
 
-Observations are structural by default: refs, roles, states, control names. Text people wrote is replaced with `[text]`.
+Observations show normal app content — refs, roles, states, control names and text — so the agent can act and verify its own work. Secrets and password fields are still masked.
 
-- Document and web content (`AXTextArea`, `AXWebArea` descendants) is hidden.
-- Text field values are hidden.
-- Rows in lists of the user's items (notes, emails, files, reminders) stay nameless and closed unless the task names the item.
-- `computer_read_text` releases one element's text only when the user's request names that item and it is open, in chunks of 2000 characters.
-- Unknown roles keep their ref and role but lose their text.
+- Document, web, field and table text is visible; `computer_read_text` reads any non-secret element in chunks of 2000 characters.
+- Password fields (`AXSecureTextField`) are never shown or read.
+- Detected secrets (keys, tokens, cards, labelled passwords) are masked before any tool result, audit line or memory record leaves the server.
+- Task item scope and the safety gate still restrict which apps, list items and actions the agent may touch.
 
-Screenshots follow the same idea: all text is blacked out on the Mac before the image is sent. When the user's request names a document, text can be painted back only inside that document's frontmost window, after geometry checks (no dialogs, no toolbars, no sidebars, no covered areas, no secure fields) and after the secret filter approves each box.
+Screenshots show normal app content; host-terminal windows and `COMPUTER_USE_EXCLUDE_BUNDLES` apps are still painted over so the agent cannot see its own terminal or excluded apps.
 
-Text the agent typed itself is shown back, so it can verify its own input. A user can optionally set `COMPUTER_USE_PRIVATE_TEXT=frontmost` to show text in the frontmost window of the app being observed; the default stays strict. Secure fields and detected secrets remain hidden in every mode.
+Before a task is reported finished, `computer_finish_task` verifies the bound result window's actual content (`includes` and/or exact `table` rows/cells) and saved state. Document verification is bound to the window ID/token, so untitled documents such as a new Notes note work without matching a title.
 
 ## 7. Secret handling
 
@@ -117,7 +116,7 @@ The user's own sentence decides what may be touched. `taskScope` extracts named 
 Defended against:
 
 - **A mistaken or over-eager model** - approvals, levels, scope, protected settings, budgets, verification.
-- **Prompt injection from screen content** - text on screen is data, injection phrases are flagged, and hidden/private regions are not shown.
+- **Prompt injection from screen content** - text on screen is treated as data and injection phrases are flagged.
 - **Secret leaks to the model or logs** - masking at every exit point (tool results, audit, memory).
 - **Concurrent use of the screen** - one session lock, stale locks cleaned up.
 - **Runaway loops** - step/time budgets, a stuck detector, Esc.

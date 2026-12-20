@@ -15,7 +15,6 @@ const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "computer-use-shield-lock-
 process.env.SUPERVISED_COMPUTER_USE_DATA_DIR = dataDir
 process.env.SUPERVISED_COMPUTER_USE_LOCK_DIR = lockDir
 const shield = await import("../../src/core/shield.ts")
-const { safeScreenshotText, screenshotTextMode } = await import("../../src/core/screenshot-text.ts")
 const policy = await import("../../src/policy/index.ts")
 
 const KEY = "sk-proj-Abc123XyZ987secretKEYvalue00"
@@ -71,16 +70,11 @@ test("secret patterns: ids, hashes, paths and ordinary words stay", () => {
   assert.ok(!JSON.stringify(parsed).includes("hunter2"))
 })
 
-test("screenshots mask secrets split over OCR boxes and hide text in OCR metadata", () => {
-  assert.equal(screenshotTextMode("invalid"), "none")
-  assert.deepEqual(safeScreenshotText([
-    { id: 0, variants: ["Quarterly review"] },
-    { id: 1, variants: ["Passw0rd:", "Password:"], revealable: false },
-    { id: 2, variants: ["example-value"] },
-  ]), [])
-  assert.deepEqual(shield.shieldOcr({ text: [KEY], boxes: [{ text: KEY, x: 1 }] }), {
-    text: [shield.HIDDEN], boxes: [{ text: shield.HIDDEN, x: 1 }], lines: 1,
-  })
+test("OCR keeps normal text but masks secrets", () => {
+  const secret = shield.shieldOcr({ text: ["Quarterly review", KEY], boxes: [{ text: KEY, x: 1 }] })
+  assert.deepEqual(secret.text, ["Quarterly review", shield.SECRET])
+  assert.deepEqual(secret.boxes, [{ text: shield.SECRET, x: 1 }])
+  assert.equal(secret.lines, 2)
 })
 
 // ---------------------------------------------------------------------------
@@ -121,103 +115,83 @@ const notes = (selected?: string) => [
   { ref: "win", role: "AXWindow", title: "Notes", children: ["btn", "list", "pin", "field", "odd", "web", "body"] },
 ]
 
-test("skeleton: controls keep their names; people's text becomes [text]; unknown roles fail closed", () => {
-  const view = new Map(shield.skeletonNodes(notes(), shield.taskScope("Create a note")).map((node) => [node.ref, node]))
+test("skeleton: content text is visible, secrets are masked, secure fields stay hidden", () => {
+  const view = new Map(shield.skeletonNodes(notes()).map((node) => [node.ref, node]))
   assert.equal(view.get("btn")?.title, "New Note")
   assert.equal(view.get("pin")?.value, "1")
-  assert.equal(view.get("a")?.value, shield.HIDDEN, "an item's name in the user's list is hidden when the task does not name it")
-  assert.equal(view.get("b")?.value, shield.HIDDEN, "a row's preview is hidden")
-  assert.equal(view.get("c")?.value, shield.HIDDEN)
-  assert.equal(view.get("d")?.value, shield.HIDDEN)
+  assert.equal(view.get("a")?.value, "Groceries")
+  assert.equal(view.get("b")?.value, "milk, eggs, dentist at 5")
+  assert.equal(view.get("c")?.value, "Server keys")
+  assert.equal(view.get("d")?.value, shield.SECRET, "a secret in a row is masked")
   assert.equal(view.get("field")?.title, "Search")
-  assert.equal(view.get("field")?.value, shield.HIDDEN)
-  assert.equal(view.get("body")?.value, shield.HIDDEN)
-  assert.equal(view.get("link")?.title, shield.HIDDEN, "text inside a web page is content")
-  assert.equal(view.get("odd")?.title, shield.HIDDEN, "unknown role: text hidden")
-  const all = JSON.stringify([...view.values()])
-  assert.ok(!all.includes(KEY) && !all.includes(PRIVATE))
+  assert.equal(view.get("field")?.value, "dentist")
+  assert.match(String(view.get("body")?.value), /dentist at 5/)
+  assert.ok(!String(view.get("body")?.value).includes(KEY), "a secret in the document is masked")
+  assert.equal(view.get("link")?.title, "my bank login")
+  assert.equal(view.get("odd")?.title, "dentist secrets")
 })
 
-test("skeleton: a text field shows back only the text the agent typed itself", () => {
+test("skeleton: text fields show their value; secure fields never do", () => {
   const nodes = [
     { ref: "mine", role: "AXTextField", value: "Submit weekly report" },
     { ref: "theirs", role: "AXTextField", value: "dentist" },
     { ref: "secret", role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2" },
     { ref: "win", role: "AXWindow", children: ["mine", "theirs", "secret"] },
   ]
-  const typed = (text: string) => text === "Submit weekly report" || text === "hunter2"
-  const view = new Map(shield.skeletonNodes(nodes, shield.taskScope("Add items to Reminders"), typed).map((node) => [node.ref, node]))
-  assert.equal(view.get("mine")?.value, "Submit weekly report", "the agent's own text can be checked")
-  assert.equal(view.get("theirs")?.value, shield.HIDDEN, "someone else's text stays hidden")
-  assert.equal(view.get("secret")?.value, shield.HIDDEN, "a secure field is never shown, even if the agent typed it")
-})
-
-test("skeleton: frontmost text mode shows the focused window's text, still masks secrets and secure fields", () => {
-  const nodes = [
-    { ref: "body", role: "AXTextArea", value: `Groceries\napi key: ${KEY}` },
-    { ref: "field", role: "AXTextField", value: "dentist" },
-    { ref: "secret", role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2" },
-    { ref: "win", role: "AXWindow", children: ["body", "field", "secret"] },
-    { ref: "other", role: "AXTextArea", value: "Another window's text" },
-    { ref: "win2", role: "AXWindow", children: ["other"] },
-  ]
-  const scope = shield.taskScope("Create a note")
-  const view = new Map(
-    shield.skeletonNodes(nodes, scope, undefined, { textMode: "frontmost", focusedRoot: "win" }).map((node) => [node.ref, node]),
-  )
-  assert.equal(view.get("field")?.value, "dentist", "the focused window's text is shown")
-  assert.notEqual(view.get("body")?.value, shield.HIDDEN)
-  assert.ok(!String(view.get("body")?.value).includes(KEY), "secrets are still masked")
-  assert.equal(view.get("secret")?.value, shield.HIDDEN, "secure fields stay hidden")
-  assert.equal(view.get("other")?.value, shield.HIDDEN, "other windows stay hidden")
-  // The default mode is unchanged.
-  const strict = new Map(shield.skeletonNodes(nodes, scope).map((node) => [node.ref, node]))
-  assert.equal(strict.get("field")?.value, shield.HIDDEN)
+  const view = new Map(shield.skeletonNodes(nodes).map((node) => [node.ref, node]))
+  assert.equal(view.get("mine")?.value, "Submit weekly report")
+  assert.equal(view.get("theirs")?.value, "dentist")
+  assert.equal(view.get("secret")?.value, shield.HIDDEN, "a secure field is never shown")
 })
 
 test("observation summary counts items and controls without any text", () => {
   const nodes = notes()
-  const view = shield.skeletonNodes(nodes, shield.taskScope("Create a note"))
+  const view = shield.skeletonNodes(nodes)
   const summary = shield.observationSummary(nodes, view)
   assert.match(summary, /^\d+ list item\(s\), \d+ element\(s\)$/)
   assert.equal(summary.split(" ")[0], "2", "the two notes rows are counted")
   assert.ok(!summary.includes(PRIVATE) && !summary.includes(KEY))
 })
 
-test("skeleton: a matching note title is visible, but the preview stays hidden", () => {
-  const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "Groceries" note about the dentist'))
-  assert.equal(view.find((node) => node.ref === "a")?.value, "Groceries")
-  assert.equal(view.find((node) => node.ref === "b")?.value, shield.HIDDEN)
-})
-
-test("reads: only when the task asks to read or names the item, and only on that item once it is open", () => {
-  const read = shield.taskScope('Summarize my "Groceries" note', ["Groceries"])
-  assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Create a note")).ok, false)
-  assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Summarize my note")).ok, false)
-  assert.equal(shield.readAllowed(notes(), "body", shield.taskScope('Summarize my "Trip" note', ["Trip"])).ok, false)
-  assert.equal(shield.readAllowed(notes("r1"), "body", read).ok, true)
-  // Any verb: a task that names the item may read it ("add the items in the Groceries list").
-  assert.equal(shield.readAllowed(notes("r1"), "body", shield.taskScope("Add the items in my Groceries note to Reminders", ["Groceries"])).ok, true)
-  assert.equal(shield.readAllowed(notes(), "body", shield.taskScope("Add the items in my Trip note to Reminders", ["Trip"])).ok, false)
+test("reads: any non-secret element can be read; secure fields cannot", () => {
+  assert.equal(shield.readAllowed(notes("r1"), "body").ok, true)
+  assert.equal(shield.readAllowed(notes(), "body").ok, true)
+  const secure = [
+    { ref: "secret", role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2" },
+  ]
+  assert.equal(shield.readAllowed(secure, "secret").ok, false)
   assert.equal(shield.inputAllowed(notes(), shield.taskScope('Open "Trip" and add a line', ["Trip"])).ok, false)
   assert.equal(shield.inputAllowed(notes("r1"), shield.taskScope('Open "Groceries" and add milk', ["Groceries"])).ok, true)
   assert.equal(shield.inputAllowed(notes(), shield.taskScope("Create a note")).ok, true)
 })
 
-test("reads: editing a named file allows reading it once open, other text stays hidden", () => {
-  const scope = shield.taskScope("Resize the black SVG file on the desktop to 200x200, then preview it.")
-  assert.deepEqual(scope.targets, ["black"], "the file the user named is in scope")
-  const source = [
-    { ref: "body", role: "AXTextArea", value: '<svg width="100" height="100"></svg>' },
-    { ref: "win", role: "AXWindow", title: "black.svg", children: ["body"] },
-  ]
-  assert.equal(shield.readAllowed(source, "body", scope).ok, true, "editing needs the source text")
-  const other = [
-    { ref: "body", role: "AXTextArea", value: '<svg width="100"></svg>' },
-    { ref: "win", role: "AXWindow", title: "Personal.svg", children: ["body"] },
-  ]
-  assert.equal(shield.readAllowed(other, "body", scope).ok, false)
-  assert.equal(shield.readAllowed(source, "body", shield.taskScope("Create a note")).ok, false)
+test("table check: matches exact rows and cells, rejects values collapsed into one cell", () => {
+  const table = (rows: string[][]) => {
+    const nodes: Array<Record<string, unknown>> = []
+    const rowRefs: string[] = []
+    let id = 0
+    for (const cells of rows) {
+      const cellRefs: string[] = []
+      for (const cell of cells) {
+        const textRef = `t${id++}`
+        const cellRef = `c${id++}`
+        nodes.push({ ref: textRef, role: "AXStaticText", value: cell })
+        nodes.push({ ref: cellRef, role: "AXCell", children: [textRef] })
+        cellRefs.push(cellRef)
+      }
+      const rowRef = `r${id++}`
+      nodes.push({ ref: rowRef, role: "AXRow", children: cellRefs })
+      rowRefs.push(rowRef)
+    }
+    nodes.push({ ref: "table", role: "AXTable", children: rowRefs })
+    return nodes
+  }
+  assert.equal(shield.tableMatches(table([["IATA", "ICAO"], ["SIN", "WSSS"]]) as never, [["IATA", "ICAO"], ["SIN", "WSSS"]]), true)
+  assert.equal(shield.tableMatches(table([["IATA", "IATA", "ICAO", "ICAO"], ["SIN", "WSSS"]]) as never, [["IATA", "ICAO"], ["SIN", "WSSS"]]), true, "duplicate column/row cell nodes are tolerated")
+  assert.equal(shield.tableMatches(table([["IATA", "ICAO"], ["IATA", "ICAO"], ["SIN", "WSSS"], ["SIN", "WSSS"]]) as never, [["IATA", "ICAO"], ["SIN", "WSSS"]]), true, "duplicate rows are tolerated")
+  assert.equal(shield.tableMatches(table([["A", "A"], ["B", "B"]]) as never, [["A", "A"], ["B", "B"]]), true, "legitimate repeated cell values still match exactly")
+  assert.equal(shield.tableMatches(table([["IATA ICAO", ""], ["SIN", "WSSS"]]) as never, [["IATA", "ICAO"], ["SIN", "WSSS"]]), false)
+  assert.equal(shield.tableMatches(table([["IATA"], ["ICAO"]]) as never, [["IATA", "ICAO"]]), false)
 })
 
 // ---------------------------------------------------------------------------
@@ -263,7 +237,7 @@ async function withServer(
 
 const call = (client: Client, name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args })
 
-test("server: a create task sees no key and no private text anywhere", async () => {
+test("server: content is visible, but no secret leaks anywhere", async () => {
   await withServer("Create a 2x2 table in the Notes app", {}, async (client) => {
     const outputs = [
       await call(client, "computer_observe", { pid: 102 }),
@@ -278,28 +252,29 @@ test("server: a create task sees no key and no private text anywhere", async () 
     for (const output of outputs) {
       const seen = all(output)
       assert.ok(!seen.includes(KEY), `key leaked: ${seen.slice(0, 300)}`)
-      assert.ok(!/dentist at|dentist secrets|eggs/.test(seen), `private text leaked: ${seen.slice(0, 300)}`)
     }
     assert.match(all(outputs[0]), /New Note/, "control names stay visible")
-    assert.match(all(outputs[6]), /"ok": false/, "hidden text is no oracle")
-    assert.equal(outputs[7].isError, true, "a create task reads nothing")
+    assert.match(all(outputs[0]), /dentist at 5/, "content text is visible")
+    assert.match(all(outputs[6]), /"ok": true/, "visible text can be checked")
+    assert.notEqual(outputs[7].isError, true, body(outputs[7]))
+    assert.match(all(outputs[7]), /dentist at 5/)
   })
   const files = ["core-audit.jsonl", "tasks.json"].map((file) => path.join(dataDir, file)).filter(fs.existsSync)
   for (const file of files) assert.ok(!fs.readFileSync(file, "utf8").includes(KEY), `${file} holds the key`)
 })
 
-test("server: text the agent typed itself can be checked", async () => {
+test("server: a secret is not revealed by computer_expect", async () => {
   await withServer("Create a 2x2 table in the Notes app", {}, async (client) => {
     await call(client, "computer_observe", { pid: 102 })
-    const before = await call(client, "computer_expect", { stateId: "state-102", text: "WSSS" })
-    assert.match(body(before), /"ok": false/)
+    const secret = await call(client, "computer_expect", { stateId: "state-102", text: KEY })
+    assert.match(body(secret), /"ok": false/)
     await call(client, "computer_type", { text: "WSSS" })
     const after = await call(client, "computer_expect", { stateId: "state-102", text: "WSSS" })
     assert.match(body(after), /"ok": true/)
   })
 })
 
-test("server: a read task reads only the named, open note; capped, paged, key hidden", async () => {
+test("server: read_text is capped, paged, and masks secrets", async () => {
   await withServer('Summarize my "Groceries" note', { FAKE_NOTES_SELECTED: "n4" }, async (client) => {
     await call(client, "computer_observe", { pid: 102 })
     const first = await call(client, "computer_read_text", { stateId: "state-102", ref: "n6" })
@@ -313,8 +288,9 @@ test("server: a read task reads only the named, open note; capped, paged, key hi
   await withServer('Summarize my "Groceries" note', { FAKE_NOTES_SELECTED: "n5" }, async (client) => {
     await call(client, "computer_observe", { pid: 102 })
     const other = await call(client, "computer_read_text", { stateId: "state-102", ref: "n6" })
-    assert.equal(other.isError, true, "another note is open: nothing is read")
-    assert.match(body(other), /Open "groceries" first/)
+    assert.notEqual(other.isError, true, body(other))
+    assert.match(body(other), /Server keys/)
+    assert.ok(!body(other).includes(KEY))
   }, ["Groceries"])
 })
 

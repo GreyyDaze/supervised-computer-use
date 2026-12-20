@@ -98,9 +98,9 @@ func itemWindow(_ params: [String: Any]) -> [String: Any] {
 
 private let textAreaRoles: Set<String> = ["AXTextArea", "AXWebArea", "AXDocument", "AXPDFArea"]
 
-/// Verify exact text in a named document via AX without returning or logging its contents.
-func checkDocument(_ window: AXUIElement, name: String, includes: [String]) throws -> [String: Any] {
-    guard namesDocumentWindow(window, name) else { throw CUError.selectionChanged("This window is no longer the named document.") }
+/// Verify exact text in a bound document window via AX without returning or logging its contents.
+/// The window is already bound by ID and token; the title/name is not required (untitled notes).
+func checkDocument(_ window: AXUIElement, name: String?, includes: [String]) throws -> [String: Any] {
     let url = documentURL(window)
     let before = attribute(window, kAXEditedAttribute) as? Bool
     let values = NSMutableString(capacity: 0)
@@ -119,7 +119,7 @@ func checkDocument(_ window: AXUIElement, name: String, includes: [String]) thro
         for child in childElements(node) { visit(child, depth: depth + 1, inTextArea: isContent) }
     }
     if !includes.isEmpty { visit(window, depth: 0, inTextArea: false) }
-    guard namesDocumentWindow(window, name), documentURL(window) == url else {
+    guard documentURL(window) == url else {
         throw CUError.selectionChanged("The document changed while it was being verified.")
     }
     let edited = attribute(window, kAXEditedAttribute) as? Bool

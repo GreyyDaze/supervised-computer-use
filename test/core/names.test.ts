@@ -15,6 +15,13 @@ test("names nothing when the request points at no item", () => {
   assert.deepEqual(namesInRequest("Make a 2x2 table in Notes"), [])
 })
 
+test("fenced code blocks are data, not item names", () => {
+  const task = 'Create a 2x2 table in the Notes app and fill with contents from the following table.\n```\n| IATA | ICAO |\n|------|------|\n| SIN  | WSSS |\n``` '
+  assert.deepEqual(namesInRequest(task), [])
+  assert.deepEqual(namesInRequest('Create a table from ``` | IATA | ICAO | |------|------| | SIN | WSSS | ```'), [])
+  assert.deepEqual(namesInRequest('Summarize the note "Trip plan"\n```\nIATA\n```'), ["trip plan"])
+})
+
 test("taskScope merges request names with explicit targets", () => {
   assert.deepEqual(taskScope("Add the items from my TODO file", []).targets, ["todo"])
   assert.deepEqual(taskScope("Add the items from my TODO file", ["Groceries"]).targets, ["groceries", "todo"])

@@ -27,6 +27,10 @@ const json = (name, fallback) => (process.env[name] ? JSON.parse(process.env[nam
 const focused = json("FAKE_FOCUSED", { focused: true, pid: 101, role: "AXTextArea", ancestors: ["AXScrollArea", "AXWindow", "AXApplication"] })
 const pointed = json("FAKE_POINT", { found: true, pid: 101, role: "AXButton", title: "OK", ancestors: ["AXWindow", "AXApplication"] })
 const menu = json("FAKE_MENU", { menuBar: true, hasUndo: true })
+// FAKE_FIELD_VALUE set: the focused element is a text field holding this value; typing appends.
+// FAKE_DROP_TYPING=n: the next n typed texts are lost, as when an app drops early input.
+let fieldValue = process.env.FAKE_FIELD_VALUE
+let typingDrops = Number(process.env.FAKE_DROP_TYPING ?? 0)
 let armed = false
 let stopped = false
 const status = () => ({ available: true, armed, stopped })
@@ -202,6 +206,7 @@ const handlers = {
     if (desktopTodo && pid === reminders.pid) return reminderDraft === undefined
       ? { focused: true, pid, role: "AXWindow" }
       : { focused: true, pid, role: "AXTextField", value: reminderDraft, ancestors: ["AXList", "AXWindow"] }
+    if (fieldValue !== undefined) return { focused: true, pid: 101, role: "AXTextField", value: fieldValue, ancestors: ["AXWindow", "AXApplication"] }
     return focused
   },
   selected_items: ({ pid, stateId, ref }) => {
@@ -349,8 +354,8 @@ const handlers = {
       ? { windowId: 99, pid, title: "Quick Look", owner: "Finder", focused: true } : {}
     return pid === 101 && name === openDocument ? managedWindow(3) : {}
   },
-  document_status: ({ windowId, windowToken, name, includes }) => {
-    if (windowId !== 3 || windowToken !== "token-3" || name !== openDocument) throw new Error("The named document changed.")
+  document_status: ({ windowId, windowToken, includes }) => {
+    if (windowId !== 3 || windowToken !== "token-3") throw new Error("The document window changed.")
     return { saved: documentSaved, matches: includes.map((term) => documentText.includes(term)) }
   },
   window_action: (params) => manageWindow("window_action", params),
@@ -397,6 +402,10 @@ const handlers = {
       out({ event: "user_stop", key: "escape", at: new Date().toISOString() })
     }
     if (desktopTodo && (params.targetPID ?? frontmost.pid) === reminders.pid && reminderDraft !== undefined) reminderDraft += params.text
+    if (fieldValue !== undefined) {
+      if (typingDrops > 0) typingDrops -= 1
+      else fieldValue += params.text
+    }
     return { ok: true, length: String(params.text ?? "").length }
   },
 }

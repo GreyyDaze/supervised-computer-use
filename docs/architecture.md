@@ -29,7 +29,7 @@ flowchart LR
   I --> G["guardedCall<br/>budget, stuck check, approval, level"]
   G --> GT["Safety gate<br/>gate.ts + live screen facts"]
   G --> IG["Item guard<br/>named items only"]
-  G --> SH["Privacy filter<br/>shield.ts"]
+  G --> SH["Shield and verification<br/>shield.ts"]
   G --> BR["NativeBridge<br/>src/core/bridge.ts"]
 
   BR -->|"stdin/stdout<br/>id, method, params"| SW["Swift helper<br/>src/native"]
@@ -57,7 +57,7 @@ The MCP server the agent talks to. It exposes the `computer_*` tools and owns ev
 | `bridge.ts` | Speaks the line-based JSON protocol to one long-lived helper process, matches replies to requests, handles timeouts and crashes |
 | `security.ts` | The policy the server enforces: approved apps, the access table, which methods need approval, the pure `decide()` function, audit writing, safe output paths |
 | `gate.ts` | The safety check's pure decision: never / secret / commit-point rules, modes, and the human dialog |
-| `shield.ts` | What the model may see: text hiding, task scope, item labels, secret masking, result filtering |
+| `shield.ts` | What the model may see: task scope, item labels, secret masking, table checks, result filtering |
 | `accessibility-index.ts` | Turns one AX tree into per-ref facts (role, text, ancestors, flags) |
 | `screen-state.ts` | The agent-facing tree format, snapshots and diffs |
 | `session-lifecycle.ts` | Arm the Esc stop, hide other apps, restore on release |
@@ -67,7 +67,6 @@ The MCP server the agent talks to. It exposes the `computer_*` tools and owns ev
 | `recording-tools.ts` | Screen recording and replay |
 | `limits.ts` | Step/session budgets, the stuck detector, batch step validation |
 | `errors.ts` | Turns low-level tool errors into the next step for the agent |
-| `screenshot-text.ts` | Decides which OCR text in a screenshot may be shown |
 | `constants.ts`, `context.ts` | Shared limits and small result types |
 | `permission-setup.ts` | Guided macOS permission setup |
 | `doctor.ts` | Environment report: helper built, signature, permissions |
@@ -109,7 +108,7 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 6. **Task re-check.** The task must not have changed while dialogs were open.
 7. **Execution.** The helper performs the operation (or the dry-run logs it).
 8. **Observation.** The screen is read again, the result is filtered, and the action is added to the audit log.
-9. **Verification and reporting.** Tools like `computer_expect` compare what the model saw with the expected text; memory is written only from verified evidence. Observations include a one-line summary of item and element counts, so the agent can confirm its own changes without reading private text.
+9. **Verification and reporting.** Tools like `computer_expect` compare what the model saw with expected text and optional exact table rows/cells; `computer_finish_task` verifies the bound document window's content and saved state. Memory is written only from verified evidence. Observations include a one-line summary of item and element counts.
 10. **Release.** The agent calls `computer_ctl_release`; the session lock is freed and apps hidden by this session are restored.
 
 ## 4. TypeScript ↔ Swift communication
@@ -124,11 +123,11 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 ## 5. Design decisions and why
 
 - **The model is untrusted; the user is trusted.** Hence checks outside the model, modes only the user can change, and item scope taken from the user's own words.
-- **Fail closed.** Unknown settings page, unknown role, failed OCR scan, unverifiable window or selection: refuse, never guess.
+- **Fail closed.** Unknown settings page, unverifiable window or selection, missing content verification: refuse, never guess.
 - **One enforcement point per concern.** Every tool result passes the secret filter; every native call passes the pipeline; every input passes the safety check.
 - **Bind to live objects, not names.** Refs belong to a screen state; coordinates belong to a frame; windows belong to a bound token. A changed screen invalidates old plans.
 - **Verify, don't trust return codes.** Actions must produce the expected observable change before they count as done.
-- **Text privacy by default.** Structure is shown; people's writing is hidden and released only for named, open items.
+- **Secrets hidden, content visible.** Normal app content is shown so the agent can act and verify its own work; secrets and password fields are masked.
 - **One protocol, several backends.** The agent-facing server is platform-independent; only the desktop layer changes.
 - **File-based shared state.** Separate processes can coordinate without a daemon, and a crashed session is detected and cleaned up.
 

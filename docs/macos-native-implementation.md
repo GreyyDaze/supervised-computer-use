@@ -13,7 +13,7 @@ SupervisedComputerUse (executable, src/native/Sources/SupervisedComputerUse)
 ├── Windows.swift          window list and window capture
 ├── Screen.swift           displays, frames, zoom, grid, coordinates
 ├── ScreenText.swift       text-region scan and controlled reveal
-├── Vision.swift           OCR, text search, on-device redaction
+├── Vision.swift           OCR and text search
 ├── Input.swift            mouse, keyboard, typing, scrolling
 ├── Session.swift          Esc stop monitor, host app, hide/unhide
 ├── TextEditing.swift      targeted text edits and sensitive-field checks
@@ -69,27 +69,16 @@ Events go to the global HID tap by default, or to one process with `postToPid` w
 
 - `recognizeText` runs `VNRecognizeTextRequest` (accurate, language correction) and returns each line's text, box and confidence in screenshot pixel space.
 - `findText` filters those results by a query (exact or contains), which gives text-based grounding: the agent names a label instead of counting pixels.
-- `redactedBitmap` runs `VNDetectTextRectanglesRequest` and blacks out every detected text box before a screenshot is encoded. If the scan fails, no image is returned (fail closed).
+- `redactedBitmap` draws the capture and blacks out only explicitly hidden regions; normal app content, including text, stays visible.
 
 ## 6. Screenshot capture
 
 `Screen.swift` captures displays with `CGDisplayCreateImage`:
 
 - The host app's windows (the terminal or IDE the agent runs in) and any app in `COMPUTER_USE_EXCLUDE_BUNDLES` are painted over, using window z-order so an approved window in front stays visible. If masking fails, no image is returned.
-- Every image is text-redacted on device (section 5) before it leaves the helper.
 - A `Frame` stores the image, its scale, its display origin and a `frameId`. Frames expire after 8 captures, so an old plan cannot act on a changed screen.
 - Coordinates are always bound to a frame: the pixel you clicked must come from the frame you looked at.
 - `zoom` crops from the full-resolution image, `grid` overlays labeled cells (A1, B2, ...) for apps that do not name their controls, and `capture_window` crops the display image to one window's bounds.
-
-### Controlled text reveal
-
-Screenshots normally show layout and controls but no words. When the user's request names a document, `ScreenText.swift` can scan for text and allow it to be painted back:
-
-1. Only the frontmost approved window is considered, and only its named document (or a named Quick Look preview).
-2. The window must not be a dialog, must not be modal, and must not be covered by other windows (occluded regions are blocked).
-3. Text inside secure fields, sheets, popovers, toolbars, tab groups and sidebars is always blocked.
-4. The TypeScript side runs the secret filter over every candidate before asking for the reveal.
-5. Only approved boxes are drawn in a second pass. The initial image is always fully masked.
 
 ## 7. Window management
 
@@ -143,4 +132,4 @@ The tap needs Accessibility. Without it, the helper reports Esc-stop as unavaila
 - **Verify, never trust a return code.** A click that "succeeded" still has to produce the expected change; a window action is re-read; an open is confirmed by the destination window.
 - **The helper does not decide policy.** It does not know which apps are approved. It executes and reports; the TypeScript side decides.
 - **Refs and frames are one-use context.** Both expire, so a stale plan cannot act on a new screen.
-- **The text filter runs before encoding.** The model never receives an unmasked image from the helper.
+- **Secrets stay masked in text.** Normal app content is shown in observations and screenshots; excluded host windows are still painted over, and secret filtering runs before text results, logs or audit records leave the server.

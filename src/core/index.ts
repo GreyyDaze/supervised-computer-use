@@ -61,16 +61,15 @@ import {
   shieldContent,
   shieldMatches,
   observationSummary,
-  privateTextMode,
   shieldOcr,
   shieldResult,
   shieldWindowTitle,
   skeletonNodes,
+  tableMatches,
   taskScope,
   type Scope,
 } from "./shield.ts"
 import { askHuman, decideAction, loadMode, type GateDecision, type GateInput, type GateTarget } from "./gate.ts"
-import { safeScreenshotText, screenshotTextMode } from "./screenshot-text.ts"
 import { actionableError } from "./errors.ts"
 import { registerMemoryTools } from "./memory-tools.ts"
 import { createWindowTools, windowIdSchema, type WindowTarget } from "./window-tools.ts"
@@ -638,32 +637,12 @@ async function guardedCallInner<T>(
   }
 }
 
-async function captureWithTextPolicy<T>(method: string, params: Record<string, unknown>, policy: Policy): Promise<T> {
-  // Raw batch parameters can never set the screenshot scope.
+async function captureWithTextPolicy<T>(method: string, params: Record<string, unknown>, _policy: Policy): Promise<T> {
+  // Screenshots show normal app content; excluded host windows are still masked by the helper.
   const { screenshotTextScope: _ignored, ...nativeParams } = params
-  const mode = screenshotTextMode()
-  const targets = taskScope(policy.task, policy.targets, policy.clarifiedTargets).targets
-  if (process.platform === "darwin" && modelScreenshot.getStore() && policy.sessionID && !policy.taskReleased &&
-      mode !== "none" && (mode === "all" || targets.length)) {
-    const { apps } = await bridge.call<{ apps: RunningApp[] }>("list_apps")
-    const approvedPids = apps.filter((app) => decide("activate_app", {}, [app], policy).ok).map(({ pid }) => pid)
-    if (approvedPids.length) nativeParams.screenshotTextScope = { mode, approvedPids, targets }
-  }
-  const { screenshotTextCandidates, ...result } = await bridge.call<{
-    screenshotTextCandidates?: Parameters<typeof safeScreenshotText>[0]; frame?: { frameId: string }; screenshot?: string
+  const { screenshotTextCandidates: _ignoredCandidates, ...result } = await bridge.call<{
+    screenshotTextCandidates?: unknown; frame?: { frameId: string }; screenshot?: string
   }>(method, nativeParams)
-  if (nativeParams.screenshotTextScope && result.frame?.frameId && screenshotTextCandidates) {
-    const safe = safeScreenshotText(screenshotTextCandidates)
-    requireCurrentTask(policy)
-    if (humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user's response.`)
-    const revealed = await bridge.call<{ screenshot: string }>("reveal_screenshot_text", {
-      frameId: result.frame.frameId, allow: safe.map(({ id }) => id),
-    }).catch(() => undefined)  // The original, fully masked frame is always safe to return.
-    requireCurrentTask(policy)
-    if (humanBusy) throw new Error(`Paused: ${humanBusy}. Wait for the user's response.`)
-    if (revealed?.screenshot) return { ...result, screenshot: revealed.screenshot,
-      screenshotTextNotice: findingsText(scanText(safe.map(({ variants }) => variants[0]).join("\n"))) } as T
-  }
   return result as T
 }
 
@@ -1103,10 +1082,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     bundleID: appInfo?.bundleId,
     version: appInfo?.version,
   }
-  const view = skeletonNodes(result.nodes, currentScope(), typedByAgent, {
-    textMode: privateTextMode(),
-    focusedRoot: result.focusedRoot,
-  })
+  const view = skeletonNodes(result.nodes)
   const tree = formatTree(view, result.roots)
   const summary = observationSummary(result.nodes, view)
   setObservation(appRef, {
@@ -1157,7 +1133,7 @@ server.registerTool(
       let observed = await observeApp(resolved, appName, { maxDepth, maxNodes })
       let note = ""
       // A picture only when it helps: the app lists (almost) nothing, or some controls have no
-      // name and can only be told apart by sight. Text in it is blacked out.
+      // name and can only be told apart by sight.
       const unnamed = unnamedControls(observed.view)
       const needPicture = !describesItsScreen(observed.view) || unnamed >= UNNAMED_FOR_PICTURE
       if (!observed.frontmost) {
@@ -1232,7 +1208,7 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
     const screen = before
       ? {
           stateId: after.stateId,
-          note: "This is the new screen: do not call computer_observe to check. Use these refs next (stateId is optional). Typed text shows as [text]; check it with computer_expect.",
+          note: "This is the new screen: do not call computer_observe to check. Use these refs next (stateId is optional). Check the result with computer_expect (text or table).",
           added: cap(diff.added.map((node) => line(node, true))),
           removed: cap(diff.removed.map((node) => line(node, false))),
           ...(diff.added.length || diff.removed.length ? {} : { changed: "nothing visible" }),
@@ -1244,6 +1220,51 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
   }
 }
 
+/** Typing check: whether typed text reached the focused field. The field's value is read inside
+ *  this process and compared before and after; it is never returned to the model. */
+const TYPED_FIELD_ROLES = new Set(["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"])
+/** The helper returns at most 200 characters of a value; longer fields cannot be compared. */
+const FIELD_VALUE_CAP = 200
+const LANDED_WAITS_MS = [100, 250, 500, 800]
+type FieldRead = { key: string; value: string }
+
+async function readField(pid: number | undefined): Promise<FieldRead | undefined> {
+  const info = await bridge.call<ElementInfo>("focused_element", pid ? { pid } : {}).catch(() => undefined)
+  if (!info || info.focused === false || !info.role || !TYPED_FIELD_ROLES.has(info.role)) return undefined
+  if (info.subrole === "AXSecureTextField" || typeof info.value !== "string" || info.value.length >= FIELD_VALUE_CAP) return undefined
+  return { key: `${info.pid ?? ""}|${info.role}|${(info.ancestors ?? []).join(">")}`, value: info.value }
+}
+
+/** true: the focused field now contains the typed value. false: it does not. undefined: cannot tell
+ *  (unreadable, focus moved, or the field already held the typed text before the call). */
+async function textLanded(pid: number | undefined, before: FieldRead | undefined, typed: string): Promise<boolean | undefined> {
+  if (!before || loadPolicy().dryRun) return undefined
+  const text = typed.normalize("NFC")
+  for (const wait of LANDED_WAITS_MS) {
+    await sleep(wait)
+    const after = await readField(pid)
+    if (!after || after.key !== before.key) return undefined
+    if (after.value === before.value) {
+      if (before.value.normalize("NFC").includes(text)) return undefined
+      continue
+    }
+    return after.value.normalize("NFC").includes(text)
+  }
+  return false
+}
+
+function typingReport(landed: Array<boolean | null>): Record<string, unknown> {
+  if (landed.every((value) => value === null)) return {}
+  const lost = landed.flatMap((value, index) => (value === false ? [index + 1] : []))
+  return {
+    landed,
+    note: lost.length
+      ? `Value ${lost.join(", ")} was not confirmed in the focused field. Click into the intended field or cell and retype it; then verify the result.`
+      : landed.every((value) => value === true)
+        ? "All typed values are present in the focused field. Verify the result layout (for example a table with computer_expect table) before finishing."
+        : "Typing could not be checked for some values (null).",
+  }
+}
 /** Press a key in the app right after typing: Return saves a single-line field, Tab moves to the
  *  next table cell or form field. Runs through the same gate; not a separate step. */
 async function pressAfter(key: string, pid: number | undefined) {
@@ -1417,14 +1438,31 @@ server.registerTool(
       const params = { text: value, targetPID }
       await backToWorkingApp(targetPID)
       const pid = targetPID ?? stateOwner({})
+      // The app whose focused field the typing check reads (never used to route keys).
+      const fieldPid = pid ?? lastObservedPid
       // One step for the whole list; every value and key still passes the gate and the item rule.
       const result = await asOneStep(async () => {
         let last: Record<string, unknown> = {}
+        const landed: Array<boolean | null> = []
         for (const [index, item] of values.entries()) {
           if (index > 0) await pressAfter(between ?? "tab", pid)
-          last = await guardedCall<Record<string, unknown>>("type_text", { text: item, targetPID })
+          const typeOnce = async () => guardedCall<Record<string, unknown>>("type_text", { text: item, targetPID })
+          const before = item ? await readField(fieldPid) : undefined
+          last = await typeOnce()
+          let reached = last.dryRun ? undefined : await textLanded(fieldPid, before, item)
+          if (reached === false) {
+            // Text sent right after a new note, a new table or a focus change is sometimes dropped.
+            // Retry once, only when the field still holds exactly what it held before.
+            if (!targetPID && fieldPid) await bringForward(fieldPid).catch(() => false)
+            const again = await readField(fieldPid)
+            if (again && again.key === before?.key && again.value === before.value) {
+              last = await typeOnce()
+              reached = await textLanded(fieldPid, again, item)
+            } else reached = undefined
+          }
+          landed.push(reached ?? null)
         }
-        return { ...last, typed: values.length }
+        return { ...last, typed: values.length, ...typingReport(landed) }
       })
       const key = then ?? (submit ? "return" : undefined)
       if (key) {
@@ -1657,31 +1695,32 @@ server.registerTool(
   "computer_expect",
   {
     description:
-      "Check the screen for expected (or forbidden) text. Use after actions to verify success; never report a task done unless this passed. Without stateId it checks the latest observation (actions report a fresh one).",
+      "Check the screen for expected (or forbidden) text, and optionally for an exact table structure. " +
+      "Pass `table` as rows of cell values (for example [[\"IATA\",\"ICAO\"],[\"SIN\",\"WSSS\"]]). " +
+      "Use after actions to verify success; never report a task done unless this passed. Without stateId it checks the latest observation (actions report a fresh one).",
     inputSchema: {
       stateId: z.string().optional().describe("Defaults to the latest observation."),
       text: z.string().optional(),
       notText: z.string().optional(),
+      table: z.array(z.array(z.string())).optional().describe("Exact rows and cell text to verify in a table or grid."),
     },
   },
-  async ({ stateId: given, text: expected, notText }) => {
+  async ({ stateId: given, text: expected, notText, table }) => {
     const stateId = given ?? lastStateId
     const snapshot = stateId ? snapshots.get(stateId) : undefined
     if (!stateId || !snapshot) return failure("Nothing observed yet. Call computer_observe first.")
-    // Checks see what the model saw, plus text the agent typed itself: hidden text is no oracle.
-    const contains = (needle: string) =>
-      snapshot.viewText.toLowerCase().includes(needle.toLowerCase()) ||
-      (typedByAgent(needle) && snapshot.text.toLowerCase().includes(needle.toLowerCase()))
+    const contains = (needle: string) => snapshot.viewText.toLowerCase().includes(needle.toLowerCase())
     const hasExpected = expected ? contains(expected) : true
     const hasForbidden = notText ? contains(notText) : false
-    const ok = hasExpected && !hasForbidden
+    const tableMatched = table ? tableMatches(snapshot.nodes, table) : true
+    const ok = hasExpected && !hasForbidden && tableMatched
     const evidenceID = randomUUID()
     if (ok) {
       auditCore({
         kind: "verified",
         detail: {
           evidenceID,
-          verifier: "expect",
+          verifier: table ? "expect_table" : "expect",
           app: currentApp(),
           expectedText: expected,
           action: lastAction,
@@ -1694,17 +1733,15 @@ server.registerTool(
             : undefined,
         },
       })
-    } else {
-      if (lastAction) {
-        recordNegative({
-          app: currentApp() ?? { name: "unknown" },
-          intent: expected ?? "",
-          signature: actionSignature(lastAction.method, lastAction.params),
-          reason: "expect_failed",
-        })
-      }
+    } else if (lastAction) {
+      recordNegative({
+        app: currentApp() ?? { name: "unknown" },
+        intent: expected ?? JSON.stringify(table ?? ""),
+        signature: actionSignature(lastAction.method, lastAction.params),
+        reason: "expect_failed",
+      })
     }
-    return text({ ok, hasExpected, hasForbidden, stateId, evidenceID: ok ? evidenceID : undefined })
+    return text({ ok, hasExpected, hasForbidden, tableMatched, stateId, evidenceID: ok ? evidenceID : undefined })
   },
 )
 
@@ -1982,9 +2019,8 @@ server.registerTool(
   "computer_read_text",
   {
     description:
-      "Read the text of one element (a note, document or message body) by ref. Observations hide people's text; " +
-      "this releases it only when the user's request asks to read a named item and that item is open. " +
-      "Returns up to 2000 characters; pass the returned nextOffset to read more. Secrets stay hidden.",
+      "Read the text of one element (a note, document or message body) by ref. " +
+      "Returns up to 2000 characters; pass the returned nextOffset to read more. Secrets and password fields stay hidden.",
     inputSchema: {
       stateId: z.string().optional().describe("Screen id; leave out to use the latest screen."),
       ref: z.string().describe("Element id from the latest screen, e.g. e12."),
@@ -2364,32 +2400,41 @@ server.registerTool(
 
 const documentCheck = z.strictObject({
   windowId: windowIdSchema,
-  name: z.string().min(1).describe("Exact name of the document from the user's request."),
+  name: z.string().min(1).optional().describe("Optional document name for the receipt; verification is bound to windowId."),
   includes: z.array(z.string().min(1).max(2000)).max(12).default([]).describe("Exact text to verify in the document."),
+  table: z.array(z.array(z.string())).optional().describe("Exact table rows and cell text to verify in the document."),
   requireSaved: z.boolean().default(true).describe("Require the app to confirm the document is saved."),
+}).refine(({ includes, table }) => includes.length > 0 || !!table?.length, {
+  message: "Provide includes or table so the result content is actually verified.",
 })
 
 async function verifyDocument(document: z.output<typeof documentCheck>, policy: Policy) {
-  if (!namesTarget(document.name, taskScope(policy.task, policy.targets, policy.clarifiedTargets))) {
-    throw new Error("Only a document named in the user's request may be verified.")
-  }
-  const { app, token } = await windowTools.resolveWindowTarget(document.windowId, policy)
+  const { pid, app, token } = await windowTools.resolveWindowTarget(document.windowId, policy)
   if (!token) throw new Error("The document must be open in an approved app with an accessible window.")
   const access = decide("activate_app", {}, [app], policy)
   if (!access.ok) throw new Error(access.message)
   requireCurrentTask(policy)
   const result = await bridge.call<{ saved: boolean | null; matches: boolean[] }>("document_status", {
-    windowId: document.windowId, windowToken: token, name: document.name, includes: document.includes,
+    windowId: document.windowId, windowToken: token,
+    ...(document.name ? { name: document.name } : {}), includes: document.includes,
   })
   requireCurrentTask(policy)
   const textMatched = result.matches.length === document.includes.length && result.matches.every(Boolean)
-  const verified = textMatched && (!document.requireSaved || result.saved === true)
-  auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, verified, sessionID: policy.sessionID })
-  return { name: document.name, saved: result.saved, textMatched, verified }
+  let tableMatched = true
+  if (document.table) {
+    const state = await bridge.call<{ nodes?: AXNode[] }>("get_app_state", {
+      pid, maxDepth: 20, maxNodes: 2000, scratch: true,
+    })
+    requireCurrentTask(policy)
+    tableMatched = tableMatches((state.nodes ?? []) as never, document.table)
+  }
+  const verified = textMatched && tableMatched && (!document.requireSaved || result.saved === true)
+  auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, tableMatched, verified, sessionID: policy.sessionID })
+  return { ...(document.name ? { name: document.name } : {}), saved: result.saved, textMatched, tableMatched, verified }
 }
 
 if (process.platform === "darwin") server.registerTool("computer_finish_task", {
-  description: "Verify a named document if provided, close only the task-opened helper windows you explicitly list, then leave the exact result window or named Quick Look preview in front. Release screen control separately once this succeeds.",
+  description: "Verify the document content (required with windowId), close only the task-opened helper windows you explicitly list, then leave the exact result window or named Quick Look preview in front. Release screen control separately once this succeeds.",
   inputSchema: z.strictObject({
     windowId: windowIdSchema.optional().describe("Final window to leave in front."),
     preview: z.strictObject({ name: z.string().min(1), pid: z.number().int().positive().optional() }).optional()
@@ -2423,10 +2468,15 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
         if (!access.ok) return failure(access.message)
         if (!target.token) return failure("The result window cannot be verified. Choose an accessible window from computer_list_windows.")
       }
+      if (windowId && !document) {
+        return failure("Content verification is required: pass document with windowId and includes or table.")
+      }
       const checked = document && await verifyDocument(document, policy)
       if (checked && !checked.verified) {
         return { ...withBudget({ verified: false, document: checked,
-          message: !checked.textMatched ? "The expected text was not verified in the named document." : "The app did not confirm a saved document. Save it, or verify the contents by reopening it." }), isError: true }
+          message: !checked.textMatched ? "The expected text was not verified in the named document."
+            : !checked.tableMatched ? "The table layout or cell contents were not verified in the named document."
+              : "The app did not confirm a saved document. Save it, or verify the contents by reopening it." }), isError: true }
       }
       const liveIds = cleanup.length ? await knownWindowIds() : undefined
       for (const { id, expectedWindow } of cleanup) {

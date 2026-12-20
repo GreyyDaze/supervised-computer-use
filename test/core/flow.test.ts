@@ -196,10 +196,10 @@ test("a label found on screen can be clicked safely without a frame; a guessed t
     const found = await client.callTool({ name: "computer_find_text", arguments: { query: "New Note" } })
     assert.match(body(found), /"frameId"/)
 
-    // The agent never saw "Groceries": the check does not confirm hidden text.
+    // The element under the point is "New Note", not "Groceries".
     const guess = await client.callTool({ name: "computer_click_text", arguments: { query: "New Note", expect: "Groceries" } })
     assert.equal(guess.isError, true)
-    assert.doesNotMatch(body(guess), /New Note"/, "the hidden value is not shown")
+    assert.match(body(guess), /"value":"New Note"/)
   })
 })
 
@@ -304,7 +304,7 @@ test("targeted edits and final verification preserve the SVG and leave Quick Loo
     assert.equal(source, '<svg width="200" height="200"><rect width="200" height="200"/></svg>')
     const finish = (helperWindowIds: number[]) => call("computer_finish_task", {
       preview: { name: "black.svg" }, helperWindowIds,
-      document: { windowId: id, name: "black.svg", includes: ['<svg width="200" height="200">'] },
+      document: { windowId: id, includes: ['<svg width="200" height="200">'] },
     })
     const unsaved = await finish([id])
     assert.equal(unsaved.isError, true)
@@ -326,29 +326,20 @@ test("targeted edits and final verification preserve the SVG and leave Quick Loo
   })
 })
 
-test("screenshot policy sends only approved OCR box IDs back to the renderer", { skip: process.platform !== "darwin" }, async () => {
-  for (const mode of ["none", "target", "all"]) {
-    await withServer(["TextEdit"], { FAKE_SCREEN_TEXT: "1", COMPUTER_USE_SCREENSHOT_TEXT: mode }, async (client) => {
-      policy.setTask("flow", mode === "all" ? "Show me TextEdit" : "Read report.txt", `msg-screen-${mode}`)
-      const result = await client.callTool({ name: "computer_screenshot", arguments: {} })
-      const calls = nativeCalls()
-      assert.notEqual(result.isError, true, body(result))
-      assert.doesNotMatch(body(result), /Quarterly report|sk-proj-|looks harmless/)
-      const capture = calls.find(({ method }) => method === "capture_display")
-      const reveal = calls.find(({ method }) => method === "reveal_screenshot_text")
-      if (mode === "none") {
-        assert.equal(capture.params.screenshotTextScope, undefined)
-        assert.equal(reveal, undefined)
-      } else {
-        assert.deepEqual(capture.params.screenshotTextScope, { mode, approvedPids: [101], targets: mode === "target" ? ["report.txt"] : [] })
-        assert.deepEqual(reveal.params.allow, [0])
-      }
-      await client.callTool({ name: "computer_batch", arguments: { steps: [
-        { method: "capture_display", params: { screenshotTextScope: { mode: "all", approvedPids: [102] } } },
-      ] } })
-      assert.equal(nativeCalls().filter(({ method }) => method === "capture_display").at(-1).params.screenshotTextScope, undefined)
-    })
-  }
+test("screenshots no longer send a text-masking scope, even from batch parameters", async () => {
+  await withServer(["TextEdit"], { FAKE_SCREEN_TEXT: "1" }, async (client) => {
+    policy.setTask("flow", "Show me TextEdit", "msg-screen")
+    const result = await client.callTool({ name: "computer_screenshot", arguments: {} })
+    assert.notEqual(result.isError, true, body(result))
+    const calls = nativeCalls()
+    const capture = calls.find(({ method }) => method === "capture_display")
+    assert.equal(capture.params.screenshotTextScope, undefined)
+    assert.equal(calls.find(({ method }) => method === "reveal_screenshot_text"), undefined)
+    await client.callTool({ name: "computer_batch", arguments: { steps: [
+      { method: "capture_display", params: { screenshotTextScope: { mode: "all", approvedPids: [102] } } },
+    ] } })
+    assert.equal(nativeCalls().filter(({ method }) => method === "capture_display").at(-1).params.screenshotTextScope, undefined)
+  })
 })
 
 test("the user's request is found in OpenCode's message shape, and each new message is a new turn", async () => {
@@ -397,7 +388,51 @@ test("then: one call types a cell and moves to the next one", async () => {
   })
 })
 
-test("list items: names hidden and items closed unless named; sidebars and new items stay usable", async () => {
+const typedCalls = () => fs.readFileSync(helperLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+  .filter((entry) => entry.method === "type_text").length
+
+test("typing check: text that landed is reported and not retyped", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-landed")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
+    assert.deepEqual(typed.landed, [true])
+    assert.equal(typedCalls(), 1)
+  })
+})
+
+test("typing check: dropped text is retyped once and then reported as landed", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "", FAKE_DROP_TYPING: "1" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-retry")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
+    assert.deepEqual(typed.landed, [true])
+    assert.equal(typedCalls(), 2)
+  })
+})
+
+test("typing check: text lost twice is reported, never typed a third time", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "", FAKE_DROP_TYPING: "5" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-lost")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
+    assert.deepEqual(typed.landed, [false])
+    assert.match(typed.note, /was not confirmed in the focused field/)
+    assert.equal(typedCalls(), 2)
+  })
+})
+
+test("typing check: text already in the field is not retyped", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "IATA", FAKE_DROP_TYPING: "5" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-same")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
+    assert.equal(typed.landed, undefined)
+    assert.equal(typedCalls(), 1)
+  })
+})
+
+test("list items: names visible and items closed unless named; sidebars and new items stay usable", async () => {
   const shield = await import("../../src/core/shield.ts")
   const nodes = [
     { ref: "s1", role: "AXStaticText", value: "Appearance" },
@@ -410,11 +445,10 @@ test("list items: names hidden and items closed unless named; sidebars and new i
     { ref: "list", role: "AXTable", children: ["n", "e"] },
     { ref: "w", role: "AXWindow", children: ["side", "list"] },
   ]
-  const view = (task: string, targets: string[] = []) =>
-    new Map(shield.skeletonNodes(nodes, shield.taskScope(task, targets)).map((node) => [node.ref, node.value]))
-  assert.equal(view("Create a table in Notes").get("s1"), "Appearance", "sidebar names stay")
-  assert.equal(view("Create a table in Notes").get("n1"), shield.HIDDEN)
-  assert.equal(view('Summarize my "Groceries" note', ["Groceries"]).get("n1"), "Groceries")
+  const view = () => new Map(shield.skeletonNodes(nodes).map((node) => [node.ref, node.value]))
+  assert.equal(view().get("s1"), "Appearance", "sidebar names are visible")
+  assert.equal(view().get("n1"), "Groceries", "item names are visible")
+  assert.equal(view().get("e1"), "", "empty row stays empty")
   assert.equal(shield.isListItem("AXRow", ["AXTable", "AXWindow"]), true)
   assert.equal(shield.isListItem("AXRow", ["AXOutline", "AXWindow"]), false)
   assert.equal(shield.isListItem("AXCell", ["AXRow", "AXTable", "AXTextArea"]), false, "a table inside a document is content")
@@ -536,8 +570,7 @@ test("Desktop TODO: select in Finder, verify and read in TextEdit, then save and
     await showDesktop(client)
     const finder = body(await client.callTool({ name: "computer_observe", arguments: { appName: "Finder" } }))
     assert.match(finder, /f-todo-name \[AXTextField\] TODO\.txt/)
-    assert.match(finder, /f-private-name \[AXTextField\] \[text\]/)
-    assert.doesNotMatch(finder, /Personal\.txt/)
+    assert.match(finder, /f-private-name \[AXTextField\] Personal\.txt/)
     const stateId = /^stateId: (.+)$/m.exec(finder)?.[1]
     const unrelated = await client.callTool({ name: "computer_click_ref", arguments: { ref: "f-private", count: 2 } })
     assert.equal(unrelated.isError, true)
@@ -559,7 +592,7 @@ test("Desktop TODO: select in Finder, verify and read in TextEdit, then save and
     const document = await client.callTool({ name: "computer_observe", arguments: { appName: "TextEdit" } })
     assert.notEqual(document.isError, true, body(document))
     assert.match(body(document), /\[AXWindow\] TODO\.txt/)
-    assert.match(body(document), /d-body \[AXTextArea\] \[text\]/)
+    assert.match(body(document), /d-body \[AXTextArea\] Water the plants/)
     const read = await client.callTool({ name: "computer_read_text", arguments: { ref: "d-body" } })
     assert.notEqual(read.isError, true, body(read))
     const items = JSON.parse(body(read)).text.trim().split("\n")

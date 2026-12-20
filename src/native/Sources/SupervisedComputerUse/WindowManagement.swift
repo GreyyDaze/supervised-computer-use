@@ -261,10 +261,10 @@ final class WindowManagement {
 
     func documentStatus(_ params: [String: Any]) throws -> [String: Any] {
         let binding = try takeBinding(params)
-        guard !binding.closeOnly, let name = stringParam(params, "name") else {
+        guard !binding.closeOnly else {
             throw CUError.permission("The document window must belong to an approved app.")
         }
-        return try checkDocument(binding.window.element, name: name, includes: stringArrayParam(params, "includes"))
+        return try checkDocument(binding.window.element, name: stringParam(params, "name"), includes: stringArrayParam(params, "includes"))
     }
 
     private func takeBinding(_ params: [String: Any]) throws -> (window: ManagedWindow, closeOnly: Bool) {

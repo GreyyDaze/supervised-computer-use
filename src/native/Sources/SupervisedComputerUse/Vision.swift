@@ -65,11 +65,9 @@ func findText(
     }
 }
 
-/// Draws `image` into a new width×height bitmap and blacks out every text region in it, here on
-/// this Mac, before anything is encoded. Screenshots show layout, colours and controls; words are
-/// read through the accessibility tree, where the server decides what the model may see. If the
-/// text scan fails, this throws and no image is produced (fail closed). `extra` draws on top
-/// afterwards (grid labels), so it stays visible.
+/// Draws `image` into a new width×height bitmap. Screenshots show normal app content (including
+/// text); only explicitly hidden regions are blacked out. `extra` draws on top afterwards
+/// (grid labels), so it stays visible.
 func redactedBitmap(
     _ image: CGImage,
     width: Int,
@@ -78,12 +76,6 @@ func redactedBitmap(
     hide: [CGRect] = [],
     extra: ((NSGraphicsContext) -> Void)? = nil
 ) throws -> NSBitmapImageRep {
-    let request = VNDetectTextRectanglesRequest()
-    do {
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-    } catch {
-        throw CUError.failed("The text scan failed, so no screenshot is returned.")
-    }
     guard let bitmap = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -103,11 +95,7 @@ func redactedBitmap(
         let pad = max(2, box.height * h * 0.15)
         NSRect(x: box.minX * w - pad, y: box.minY * h - pad, width: box.width * w + pad * 2, height: box.height * h + pad * 2).fill()
     }
-    for observation in request.results ?? [] {
-        let box = observation.boundingBox
-        if keep.contains(where: { $0.insetBy(dx: -1 / w, dy: -1 / h).contains(box) }) { continue }
-        blackOut(box)
-    }
+    _ = keep
     for box in hide { blackOut(box) }
     extra?(context)
     return bitmap

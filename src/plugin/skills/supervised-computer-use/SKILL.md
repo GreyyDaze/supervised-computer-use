@@ -30,7 +30,7 @@ Before clicking a control that exists but lies below the visible area, call `com
 1. **Observe, then report one sentence.** Check which apps and windows are open, what is selected or focused, and any dialog. State the finding in one short sentence. For a closed app, use `computer_launch_app({ identifier })` with its name or bundle ID. Use its first screen if it shows enough; otherwise use `computer_observe({ appName })`.
 2. **Plan, then look up the tools (always).** Decide the few steps a person would take, then check each edge case in the task: a missing or ambiguous item, a wrong window, a dialog, or an app that does not open. Say how you would handle each. Write a one-line plan in your reply, then look up every tool the plan needs by its exact name with `search({ namespace: "computer_core", query: "<exact tool name>", limit: 1 })` in `execute` before the first action. Act only on tools you found this way, following the plan.
 3. **Act on the right control.** Batch known related steps as described below. Narrow duplicate control names by app or role. Reuse the action's `screen` result when it answers the next question, and adjust the plan when the screen differs.
-4. **Verify the result.** After a change, call `computer_expect({ text })` for the text that should now be there. Check that the app saved the change, then check the result itself. For a named document or a window the user wants left open, use `computer_finish_task` with the result window ID or `preview: { name }`. Include `document: { windowId, name, includes }` when you can verify saved text. Only list helper windows this task opened and can safely close. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
+4. **Verify the result.** After a change, call `computer_expect({ text })` for the text that should now be there. For a table, pass `table: [[...], [...]]` with the exact rows and cell values in order — text alone does not prove the layout. Check that the app saved the change, then check the result itself. For a named document or a window the user wants left open, use `computer_finish_task` with the result window ID or `preview: { name }`. Pass `document: { windowId, includes, table }` with the saved content to verify (required with `windowId`; `name` is optional, so untitled windows such as a new note work). Only list helper windows this task opened and can safely close. An `openSent` or keypress receipt confirms dispatch only. Report what you could verify.
 
 After every important step, verify before moving on: read the action's `screen` result, the shown value, or run `computer_expect`. If a step changed something you did not intend (another control, a hidden setting, a wrong toggle), undo it at once and verify the undo.
 
@@ -38,11 +38,11 @@ Never assume a control's range, value, or effect. Read them: observations show a
 
 This holds for every task, not only settings:
 
-- **Verify by looking.** After each important step, take a screenshot (`computer_screenshot`, or use the action's `screen` result) and check the visible result, plus `computer_expect` for the text that should be there. Do not chain more steps on an unverified change.
+- **Verify by looking.** After each important step, take a screenshot (`computer_screenshot`, or use the action's `screen` result) and check the visible result, plus `computer_expect` for the text and structure that should be there. Do not chain more steps on an unverified change. Typing is the exception for simple fields: `computer_type` reports `landed` (true: the value is present in the focused field; false: not confirmed after one retry, so click into that field or cell and type it again; null: could not be checked). `landed` does not prove Tab moved to another cell or that a table layout is right: after filling a table, verify the cells with `computer_expect({ table })` or a screenshot before finishing.
 - **Undo what you did not intend.** If a step changed another control, a hidden setting, or the wrong item, undo it at once and verify the undo.
 - **Read before you write.** Check the current value first, so a change can be compared with it and restored if needed.
 
-Observations hide people's text as `[text]`. That is not an error: use `computer_read_text` on the named item the user asked about, or verify with `computer_expect`.
+Observations show normal app text; secrets and password fields stay masked. Use `computer_read_text` to read a whole element and `computer_expect` to verify exact text or table rows/cells.
 
 ## Batch known steps
 
@@ -50,7 +50,7 @@ Use `computer_batch({ steps })` for a short group of related actions when the ta
 
 If the schema is missing, use `search({ namespace: "computer_core", query: "computer_batch", limit: 1 })` in `execute`, then call `tools.computer_core.computer_batch`.
 
-Split the batch wherever you need a fresh look, such as after switching apps or opening a dialog. If a batch fails, check what already happened and resume only the remaining steps. For known form fields, `computer_type({ texts, between })` can fill several in one call. Use `submit: true` only when Return commits that field.
+Split the batch wherever you need a fresh look, such as after switching apps or opening a dialog. If a batch fails, check what already happened and resume only the remaining steps. For known form fields, `computer_type({ texts, between })` can fill several in one call. To fill a new table (for example in Notes), insert it, make sure the caret is in the first cell, then fill every cell with one `computer_type({ texts: [...], between: "tab" })` in reading order, then call `computer_expect({ table: [...] })` to confirm every value is in the right cell. Use `submit: true` only when Return commits that field.
 
 ## Open items and manage windows
 

@@ -12,7 +12,7 @@ The main value is control:
 
 - You approve each app before the agent can touch it.
 - Every click, key press and typed text is checked before it happens.
-- Your private text is hidden from the agent unless your own request names the item.
+- Secrets and password fields are masked; normal app content is visible so the agent can verify its own work.
 - You can stop everything at any time with the Esc key.
 
 It reduces risk. It does not remove it. Watch it while it works.
@@ -21,7 +21,7 @@ It reduces risk. It does not remove it. Watch it while it works.
 
 - **App-by-app approval.** The agent asks for named apps. You allow or deny them for the session. Browsers and trading apps are view-only. Terminals and code editors are click-only. Password managers are always refused.
 - **A check before every action.** A safety check looks at what is really on screen before each input. It refuses permission changes, purchases and sign-ins. It hands password fields to you. It asks you before risky actions such as send, delete or submit, depending on the mode you choose.
-- **Private by default.** The agent sees the structure of an app - buttons, labels, refs - not what you wrote. By default, text is shown only for an item your request names, and only while that item is open. Recognized secrets (keys, tokens, card numbers, passwords) are masked. An opt-in setting can show the frontmost window's text.
+- **Secrets hidden, content visible.** The agent sees app content - controls, fields, notes, tables and screenshots - so it can act and verify its own work. Recognized secrets (keys, tokens, card numbers, passwords) and password fields stay masked.
 - **Verified results.** After an action, the system reads the screen again and reports what changed. The agent must check the result before saying a task is done.
 - **Window control.** List windows, focus or move one, resize it, place it on a display, or close it - with one-time consent for a single window when the app is not approved.
 - **Budgets and a stuck detector.** Optional step and time limits, and a block after the same action fails three times. Only you can start a new budget.
@@ -42,7 +42,7 @@ The full path of one action:
    - Does the action stay inside the items your request names?
    - What does the safety check say about this exact action?
 5. **The helper acts** - only if all checks pass. It sends the click or key, or reads the screen.
-6. **The result is filtered and verified.** Private text is hidden, secrets are masked, and the screen is read again to see what changed.
+6. **The result is filtered and verified.** Secrets are masked, the screen is read again to see what changed, and table/document structure is checked before finishing.
 7. **The decision is logged.** Then the agent continues, or stops and reports.
 8. **The task ends** when the agent releases the screen, when the session ends, or when you press Esc.
 
@@ -92,7 +92,7 @@ Main parts:
 
 | Part | Where | What it does |
 |---|---|---|
-| Computer server | `src/core` | Exposes the `computer_*` tools. Hides private text, applies the safety check, enforces budgets, verifies results, writes the action log. |
+| Computer server | `src/core` | Exposes the `computer_*` tools. Masks secrets, applies the safety check, enforces budgets, verifies content and structure, writes the action log. |
 | macOS helper | `src/native` | The Swift program that sees and controls the desktop: app structure, screenshots, clicks, keys, typing, windows. It holds the macOS permissions. |
 | Shared state | `src/policy` | Approvals, the screen lock, the task text, budgets and the approval log. Used by every agent in the same way. |
 | Agent adapters | `src/plugin`, `src/adapters` | Connect an agent to the server. OpenCode gets a plugin with a command, an approval dialog and session tools. free-pi and Freebuff get a small policy server plus prompt and skill files. |
@@ -145,9 +145,9 @@ Only you can change the mode, with `/supervised-computer-use mode ...` in OpenCo
 
 ### Privacy and secrets
 
-- Observations hide writing as `[text]`. The agent reads a note or document only when your request names it, and only while it is open.
-- Screenshots have all text blacked out on the Mac before the image is sent. Text can be added back only for the frontmost approved document you named - never for toolbars, sidebars, other windows or secure fields.
-- Values that look like keys, tokens, card numbers, passwords or recovery phrases are masked in everything returned to the agent and in the logs.
+- Observations and `computer_read_text` show normal app content, including notes, fields and tables.
+- Screenshots show normal app content; the terminal and excluded apps are blacked out, and secrets are masked in text results.
+- Password fields are never shown or read. Values that look like keys, tokens, card numbers, passwords or recovery phrases are masked in everything returned to the agent and in the logs.
 - Typed text and clipboard contents are never saved to disk - only their length.
 
 ### Other boundaries
@@ -238,7 +238,7 @@ Submit a task with `/supervised-computer-use <task>`. OpenCode shows the apps th
 The server offers grouped tools, among them:
 
 - **Look and act:** `computer_launch_app`, `computer_observe`, `computer_press`, `computer_click_ref`, `computer_ax_action`, `computer_type`, `computer_key`, `computer_scroll`, `computer_scroll_to`, `computer_focus_element`, `computer_find_text`, `computer_click_text`, `computer_grid`, `computer_click_cell`
-- **Verify:** `computer_expect`, `computer_diff`, `computer_wait_for_text`, `computer_wait_for_window`
+- **Verify:** `computer_expect` (text and optional exact table rows/cells), `computer_diff`, `computer_wait_for_text`, `computer_wait_for_window`
 - **Files and documents:** `computer_open_item`, `computer_read_text`, `computer_edit_text`, `computer_finish_task`
 - **Windows and screens:** `computer_list_windows`, `computer_list_displays`, `computer_screenshot`, `computer_capture_window`, `computer_focus`, `computer_window_action`, `computer_set_window_bounds`, `computer_place_window`
 - **Session and helpers:** `computer_status`, `computer_reset`, `computer_batch`, `computer_handoff_browser`, recording and replay tools, memory tools
@@ -272,8 +272,6 @@ Set these in the environment your agent starts the server with.
 | `COMPUTER_USE_TIMEOUT_MS` | not set | Optional starting time limit in milliseconds. The budget commands change limits without a restart. |
 | `COMPUTER_USE_HIDE_OTHERS` | on | `0` keeps other apps visible. |
 | `COMPUTER_USE_EXCLUDE_BUNDLES` | not set | More apps to black out in screenshots (comma-separated bundle ids). |
-| `COMPUTER_USE_SCREENSHOT_TEXT` | `target` | `none` masks all detected text; `target` can show text only in the verified named document; `all` allows recognized text in the frontmost approved window. Secure fields, excluded windows and detected secrets stay masked. |
-| `COMPUTER_USE_PRIVATE_TEXT` | `target` | `target` hides people's text unless the request names the item (or the agent typed it). `frontmost` also shows text in the frontmost window of the app being observed. Secure fields and detected secrets stay hidden. |
 | `COMPUTER_USE_DRY_RUN` | off | `1` logs actions instead of doing them. |
 | `COMPUTER_USE_TOOLS` | all | `core` lists only the main tools. |
 
@@ -288,7 +286,7 @@ Set these in the environment your agent starts the server with.
 ### Automated tests
 
 ```bash
-npm test          # 203 tests, all passing
+npm test          # 206 tests, all passing
 npm run typecheck # TypeScript type check
 ```
 
