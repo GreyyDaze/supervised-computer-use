@@ -150,10 +150,10 @@ Limits: n=3 per task is preliminary - one model, one machine, one free-model quo
 
 The following were not measured:
 
-- No live model was used in either benchmark. They measure retrieval and label resolution, not whether a person completes a task.
-- The complex-task run is an adaptation of OSWorld's decision structure, not OSWorld itself: no VM, receipts, bank service or OSWorld evaluator.
-- A GUI attempt was blocked in the benchmark environment (the capture showed only the wallpaper and menu bar, and other apps took focus). The native tools themselves returned successfully.
-- No 72-run A/B suite with a live model was executed. Such a suite is the natural next step: 12 fixed GUI tasks, memory on vs off, randomized order, 3 repeats, recording success, steps, misclicks, tokens and wall-clock.
+- The memory and complex-task benchmarks use fixed fixtures, not a live model. They measure retrieval and label choice, not whether a person completes a task.
+- The complex-task run adapts OSWorld's decision structure; it is not an OSWorld run (no VM, receipts, bank service or OSWorld evaluator).
+- The end-to-end macOSWorld runs are a live-model measurement, but a small one: n=3 per task, one model, one machine. They show a rate for this setup, not a general claim.
+- No memory A/B suite was run.
 
 ## 9. Reproduce everything
 
