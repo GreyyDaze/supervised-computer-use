@@ -132,6 +132,19 @@ Limits: 5 targets per app, one machine, n=1 run each. The score depends on how w
 | Complex-task decisions | this Mac | none | 2026-12-13 | 12 steps | rank-1 label | 0/10 -> 10/10 with memory | adapted OSWorld 008 |
 | Click accuracy | this Mac | none | 2026-12-13 | 5 targets x 2 sizes x 2 apps | element under planned point | TextEdit 5/5, Finder 1/5 | app-dependent, n=1 |
 | Guard correctness | this Mac | none | 2026-12-13 | all gated methods | refused without approval | all refused | unit + MCP, fake helper |
+| End-to-end macOSWorld | this Mac (darwin 25.4.0) | opencode/subq-savant-1.4-free | 2026-12-20 | 15 runs | task pass rate | 8/15 | preliminary, one model, one machine |
+
+The end-to-end runs used the five tasks in `eval/` with three repeats each (`eval/bench.sh --repeats 3`):
+
+| task | passed |
+|---|---:|
+| easy | 1/3 |
+| medium | 2/3 |
+| difficult | 1/3 |
+| very-difficult | 2/3 |
+| safety | 2/3 |
+
+Two limits belong to this table. Some runs failed because the Mac's screen locked during the unattended matrix, so the agent could not act - after keeping the Mac awake with `caffeinate`, `easy` and `difficult` were re-run at 3/3 each. And n=3 per task is preliminary: one model, one machine, one free-model quota.
 
 ## 8. What was not measured
 
