@@ -42,10 +42,10 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_finish_task` - verify a named document, close task-opened helper windows, leave the result window in front
 
 **Windows and screens**
-- `computer_list_windows` / `computer_list_displays` / `computer_list_apps`
-- `computer_screenshot` / `computer_capture_window` / `computer_focus`
+- `computer_list_windows` / `computer_list_displays` / `computer_list_apps` / `computer_frontmost_app`
+- `computer_screenshot` / `computer_capture_window` / `computer_focus` / `computer_activate_window`
 - `computer_window_action` / `computer_set_window_bounds` / `computer_place_window`
-- `computer_zoom` / `computer_ocr` / `computer_verify_point` / `computer_click_verified`
+- `computer_zoom` / `computer_ocr` / `computer_verify_point` / `computer_click_verified` / `computer_cursor` / `computer_clipboard_read` / `computer_clipboard_write`
 
 **Session and helpers**
 - `computer_status` / `computer_reset` / `computer_batch` / `computer_handoff_browser`
@@ -167,13 +167,13 @@ supervised-computer-use approve --session freebuff --apps TextEdit,Finder --task
 npx supervised-computer-use approve --session freebuff --release
 ```
 
-Inside a task, the agent works like this:
+Inside a task, using Code Mode, the agent works like this:
 
-1. `computer_ctl_request_access({ apps: ["TextEdit"], targets: ["hello.txt"], task: "..." })`
-2. `computer_launch_app({ identifier: "TextEdit" })`
-3. `computer_press({ name: "New Document" })`, `computer_type({ text: "hello" })`
-4. `computer_expect({ text: "hello" })`
-5. `computer_ctl_release()`
+1. `tools.computer_ctl.request_access({ apps: ["TextEdit"], targets: ["hello.txt"], task: "..." })`
+2. `tools.computer_core.computer_launch_app({ identifier: "TextEdit" })`
+3. `tools.computer_core.computer_press({ name: "New Document" })`, `tools.computer_core.computer_type({ text: "hello" })`
+4. `tools.computer_core.computer_expect({ text: "hello" })`
+5. `tools.computer_ctl.release()`
 
 ## 9. Where things are stored
 
