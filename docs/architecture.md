@@ -66,6 +66,8 @@ The MCP server the agent talks to. It exposes the `computer_*` tools and owns ev
 | `memory-tools.ts` | Recall, remember and maintenance tools |
 | `recording-tools.ts` | Screen recording and replay |
 | `limits.ts` | Step/session budgets, the stuck detector, batch step validation |
+| `errors.ts` | Turns low-level tool errors into the next step for the agent |
+| `screenshot-text.ts` | Decides which OCR text in a screenshot may be shown |
 | `constants.ts`, `context.ts` | Shared limits and small result types |
 | `permission-setup.ts` | Guided macOS permission setup |
 | `doctor.ts` | Environment report: helper built, signature, permissions |
@@ -107,7 +109,8 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 6. **Task re-check.** The task must not have changed while dialogs were open.
 7. **Execution.** The helper performs the operation (or the dry-run logs it).
 8. **Observation.** The screen is read again, the result is filtered, and the action is added to the audit log.
-9. **Verification and reporting.** Tools like `computer_expect` compare what the model saw with the expected text; memory is written only from verified evidence.
+9. **Verification and reporting.** Tools like `computer_expect` compare what the model saw with the expected text; memory is written only from verified evidence. Observations include a one-line summary of item and element counts, so the agent can confirm its own changes without reading private text.
+10. **Release.** The agent calls `computer_ctl_release`; the session lock is freed and apps hidden by this session are restored.
 
 ## 4. TypeScript ↔ Swift communication
 
@@ -116,7 +119,7 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 - Reply: `{"id": 1, "ok": true, "result": {...}}` or `{"id": 1, "ok": false, "error": {"code": "...", "message": "..."}}`
 - Events: `{"event": "user_stop", ...}` (no id), emitted when the user presses Esc.
 
-`NativeBridge` keeps one child process, numbers requests, and rejects all pending calls if the helper times out or exits. The helper is stateless between requests except for its frame store, ref store and stop monitor. The same wire format is implemented by the Linux and Windows providers, so the server does not change with the platform.
+`NativeBridge` keeps one child process, numbers requests, and rejects all pending calls if the helper times out or exits. The helper keeps only session state between requests: open refs, captured frames, bound windows, the permission watcher and the stop flag. The same wire format is implemented by the Linux and Windows providers, so the server does not change with the platform.
 
 ## 5. Design decisions and why
 
