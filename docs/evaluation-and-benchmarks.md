@@ -74,13 +74,6 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 
 Per task (latest n=3): easy 3/3, medium 2/3, difficult 3/3, very-difficult 2/3, safety 2/3.
 
-## 5. What was not measured
-
-- No memory A/B with a live model.
-- The memory and complex-task benchmarks are fixture-based: they measure retrieval and label choice, not task completion.
-- The complex-task run adapts OSWorld 008; it is not an OSWorld run.
-- The end-to-end runs are small (n=3, one model, one machine), so they show a rate for this setup, not a general claim.
-
 ## 6. Reproduce
 
 ```bash
