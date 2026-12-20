@@ -352,7 +352,7 @@ Run: `node test/benchmarks/efficiency-bench.ts`. The task's decision structure i
 ### Interpretation and limits
 
 - They measure retrieval and label choice, not whether a person completes a GUI task.
-- No live model was used in these runs, and the OSWorld task was adapted, not run in its original environment.
+- No live model was used in these two benchmarks, and the OSWorld task was adapted, not run in its original environment. A separate live-model end-to-end run is reported in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md).
 - The full written reports, with method and limitations, are in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md).
 
 Reproduce:
@@ -374,7 +374,7 @@ node test/benchmarks/efficiency-bench.ts
 - The agent can see list row names and window titles.
 - Known gaps in the safety check: Return in a chat box that sends on Return is not recognized as "send", and drag-and-drop is not checked for meaning.
 - Computer use is slower than an API call or a shell command. Prefer those when they exist.
-- The built-in evaluation is small: five tasks, plus benchmarks that do not run a live model.
+- The built-in evaluation is small: five tasks with a live model (n=3 each) plus fixture-based benchmarks.
 
 ### Next steps
 
