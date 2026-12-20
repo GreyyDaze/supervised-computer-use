@@ -175,6 +175,15 @@ test("skeleton: frontmost text mode shows the focused window's text, still masks
   assert.equal(strict.get("field")?.value, shield.HIDDEN)
 })
 
+test("observation summary counts items and controls without any text", () => {
+  const nodes = notes()
+  const view = shield.skeletonNodes(nodes, shield.taskScope("Create a note"))
+  const summary = shield.observationSummary(nodes, view)
+  assert.match(summary, /^\d+ list item\(s\), \d+ element\(s\)$/)
+  assert.equal(summary.split(" ")[0], "2", "the two notes rows are counted")
+  assert.ok(!summary.includes(PRIVATE) && !summary.includes(KEY))
+})
+
 test("skeleton: a matching note title is visible, but the preview stays hidden", () => {
   const view = shield.skeletonNodes(notes(), shield.taskScope('Read the "Groceries" note about the dentist'))
   assert.equal(view.find((node) => node.ref === "a")?.value, "Groceries")

@@ -60,6 +60,7 @@ import {
   parents,
   shieldContent,
   shieldMatches,
+  observationSummary,
   privateTextMode,
   shieldOcr,
   shieldResult,
@@ -1018,6 +1019,7 @@ type Observed = {
   stateId: string
   frontmost: boolean
   tree: string
+  summary: string
   findings: ReturnType<typeof scanText>
   view: TreeNode[]
   screenshot?: string
@@ -1106,6 +1108,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     focusedRoot: result.focusedRoot,
   })
   const tree = formatTree(view, result.roots)
+  const summary = observationSummary(result.nodes, view)
   setObservation(appRef, {
     axSignature: axSignature(result.nodes),
     // Only what the model was shown may be remembered.
@@ -1130,7 +1133,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
   latestStateByPid.set(pid, result.stateId)
   lastObservedPid = pid
   observeOptionsByPid.set(pid, { maxDepth: options.maxDepth, maxNodes: options.maxNodes })
-  return { stateId: result.stateId, frontmost, tree, findings, view, screenshot: result.screenshot,
+  return { stateId: result.stateId, frontmost, tree, summary, findings, view, screenshot: result.screenshot,
     screenshotTextNotice: result.screenshotTextNotice, frame: result.frame }
 }
 
@@ -1169,7 +1172,7 @@ server.registerTool(
         note = "\n(no screenshot: every control above has a name, so work from those refs)"
       }
       const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
-        { type: "text", text: `stateId: ${observed.stateId}\n${observed.tree}${findingsText(observed.findings)}${note}` },
+        { type: "text", text: `stateId: ${observed.stateId}\nsummary: ${observed.summary}\n${observed.tree}${findingsText(observed.findings)}${note}` },
       ]
       if (observed.screenshot) {
         content.push({ type: "image", data: observed.screenshot, mimeType: "image/png" })
@@ -1916,7 +1919,7 @@ server.registerTool(
                 if (taskOpenedWindows.has(window.windowId)) openedWindowId = window.windowId
               }
             }
-            return text(`${JSON.stringify({ ...launched, pid: running.pid, openedWindowId })}\nstateId: ${seen.stateId}\n${seen.tree}${findingsText(seen.findings)}`)
+            return text(`${JSON.stringify({ ...launched, pid: running.pid, openedWindowId })}\nstateId: ${seen.stateId}\nsummary: ${seen.summary}\n${seen.tree}${findingsText(seen.findings)}`)
           }
         }
       } catch {

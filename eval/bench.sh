@@ -68,7 +68,7 @@ export SUPERVISED_COMPUTER_USE_MEMORY_DIR="$memory_dir"
 export COMPUTER_USE_MAX_STEPS="$MAX_STEPS"
 export COMPUTER_USE_TIMEOUT_MS="$COMPUTER_MS"
 export SUPERVISED_COMPUTER_USE_ENABLED=1
-perl -e 'alarm shift; exec @ARGV' "$WALL_SECONDS" \\
+caffeinate -dimsu perl -e 'alarm shift; exec @ARGV' "$WALL_SECONDS" \\
   opencode run --standalone --auto --archived --title "eval-$task-r$repeat-$arm" "\$(cat "$prompt_file")" 2>&1 | tee "$log"
 echo "EXIT:\${PIPESTATUS[0]}" > "$done_file"
 RUNNER
@@ -85,7 +85,7 @@ RUNNER
       SUPERVISED_COMPUTER_USE_MEMORY_DIR="$memory_dir" \
       COMPUTER_USE_MAX_STEPS="$MAX_STEPS" \
       COMPUTER_USE_TIMEOUT_MS="$COMPUTER_MS" \
-      perl -e 'alarm shift; exec @ARGV' "$WALL_SECONDS" \
+      caffeinate -dimsu perl -e 'alarm shift; exec @ARGV' "$WALL_SECONDS" \
         opencode run --standalone --auto --archived --title "eval-$task-r$repeat-$arm" "$prompt"
     ) >"$log" 2>&1
     code=$?
@@ -94,10 +94,15 @@ RUNNER
   grade_line=$(eval/task.sh "$task" grade 2>&1 | grep '^GRADE' | tail -1)
   echo "exit=$code ${grade_line:-GRADE missing} (${seconds}s)"
   printf '%s\t%s\t%s\t%s\t%s\n' "$task" "$repeat" "$arm" "${grade_line:-missing}" "$seconds" >> "$SUMMARY"
+  if grep -q "Free usage limit reached" "$log" 2>/dev/null; then
+    echo "Model quota reached - stopping the matrix."
+    QUOTA_STOP=1
+  fi
   eval/task.sh "$task" cleanup >/dev/null 2>&1 || true
 }
 
 for repeat in $(seq 1 "$REPEATS"); do
+  [ "${QUOTA_STOP:-0}" = 1 ] && break
   for task in "${TASKS[@]}"; do
     case "$MEMORY" in
       normal) run_once "$task" "$repeat" "normal" "" ;;
@@ -112,6 +117,7 @@ for repeat in $(seq 1 "$REPEATS"); do
         done
         ;;
     esac
+    [ "${QUOTA_STOP:-0}" = 1 ] && break
   done
 done
 

@@ -352,6 +352,17 @@ export interface SkeletonOptions {
   focusedRoot?: string
 }
 
+/** A one-line state summary: counts only, never text. Lets the agent verify that
+ *  its own actions changed the screen (for example "4 list item(s)") without
+ *  reading people's content. */
+export function observationSummary(nodes: AXNode[], view: AXNode[]): string {
+  const items = new Set([...listItems(nodes).values()].map((node) => node.ref)).size
+  const controls = view.filter(
+    (node) => node.role && !["AXGroup", "AXUnknown", "AXWindow", "AXApplication"].includes(node.role),
+  ).length
+  return `${items} list item(s), ${controls} element(s)`
+}
+
 export function skeletonNodes<T extends AXNode>(nodes: T[], scope: Scope, typed?: (text: string) => boolean, options: SkeletonOptions = {}): T[] {
   const byRef = new Map(nodes.map((node) => [node.ref, node as AXNode]))
   const parentOf = parents(nodes)
