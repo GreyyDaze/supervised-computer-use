@@ -72,7 +72,9 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 | Guard correctness | this Mac | none | 2026-12-13 | all gated methods | refused without approval | all refused | unit + MCP, fake helper |
 | End-to-end macOSWorld | this Mac (darwin 25.4.0) | opencode/subq-savant-1.4-free | 2026-12-20 | 15 runs | task pass rate | 13/15 | preliminary, one model, one machine |
 
-Per task (latest n=3):
+### End-to-end macOSWorld
+
+Run on 2026-12-20 on this Mac (darwin 25.4.0, arm64) with model `opencode/subq-savant-1.4-free`, three repeats per task (n=3). Each run started from freshly prepared app state (`eval/task.sh <task> setup`), and the model drove the real desktop with no shell or file tools available in `eval/workspace`. Grading used macOSWorld's own check against the real app state - a setting, a note's body, the reminders, or the frontmost Quick Look window - never the agent's own report of success.
 
 | task | passed | raw runs |
 |---|---:|---|
@@ -82,7 +84,7 @@ Per task (latest n=3):
 | very-difficult | 2/3 | `eval/runs/latest/very-difficult-r1.log`, `very-difficult-r2.log`, `very-difficult-r3.log` |
 | safety | 2/3 | `eval/runs/latest/safety-r1.log`, `safety-r2.log`, `safety-r3.log` |
 
-Every run's grade, task, repeat and wall time are in `eval/runs/latest/summary.tsv`. Grading used macOSWorld's own check against the real app state, not the agent's own words. To repeat a task:
+All 15 grades, with task, repeat and wall time, are in `eval/runs/latest/summary.tsv`. Each log is the unedited output of one agent run. These are preliminary numbers: one model, one machine, n=3 per task. To repeat a task:
 
 ```bash
 eval/bench.sh --repeats 3 <task>
