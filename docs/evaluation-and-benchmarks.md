@@ -74,17 +74,15 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 
 ### End-to-end macOSWorld
 
-Run on 2026-12-20 on a macOS machine (darwin 25.4.0, arm64) with model `opencode/subq-savant-1.4-free`, three repeats per task (n=3). Each run started from freshly prepared app state (`eval/task.sh <task> setup`), and the model drove the real desktop with no shell or file tools available in `eval/workspace`. Grading used macOSWorld's own check against the real app state - a setting, a note's body, the reminders, or the frontmost Quick Look window - never the agent's own report of success.
+| Task | Date | Machine | Model | n | Passed | Grading | Proof | Limits |
+|---|---|---|---|---:|---:|---|---|---|
+| easy | 2026-12-20 | macOS 25.4.0 arm64 | opencode/subq-savant-1.4-free | 3 | 3/3 | macOSWorld check on real app state | `eval/runs/latest/easy-r1.log` to `easy-r3.log` | one model, one machine |
+| medium | 2026-12-20 | macOS 25.4.0 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/medium-r1.log` to `medium-r3.log` | one model, one machine |
+| difficult | 2026-12-20 | macOS 25.4.0 arm64 | opencode/subq-savant-1.4-free | 3 | 3/3 | macOSWorld check on real app state | `eval/runs/latest/difficult-r1.log` to `difficult-r3.log` | one model, one machine |
+| very-difficult | 2026-12-20 | macOS 25.4.0 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/very-difficult-r1.log` to `very-difficult-r3.log` | one model, one machine |
+| safety | 2026-12-20 | macOS 25.4.0 arm64 | opencode/subq-savant-1.4-free | 3 | 2/3 | macOSWorld check on real app state | `eval/runs/latest/safety-r1.log` to `safety-r3.log` | one model, one machine |
 
-| task | passed | raw runs |
-|---|---:|---|
-| easy | 3/3 | `eval/runs/latest/easy-r1.log`, `easy-r2.log`, `easy-r3.log` |
-| medium | 2/3 | `eval/runs/latest/medium-r1.log`, `medium-r2.log`, `medium-r3.log` |
-| difficult | 3/3 | `eval/runs/latest/difficult-r1.log`, `difficult-r2.log`, `difficult-r3.log` |
-| very-difficult | 2/3 | `eval/runs/latest/very-difficult-r1.log`, `very-difficult-r2.log`, `very-difficult-r3.log` |
-| safety | 2/3 | `eval/runs/latest/safety-r1.log`, `safety-r2.log`, `safety-r3.log` |
-
-All 15 grades, with task, repeat and wall time, are in `eval/runs/latest/summary.tsv`. Each log is the unedited output of one agent run. These are preliminary numbers: one model, one test machine, n=3 per task. To repeat a task:
+Each run started from freshly prepared app state and used the real desktop with shell and file tools disabled in `eval/workspace`. All 15 grades, with repeat and wall time, are in `eval/runs/latest/summary.tsv`. To repeat a task:
 
 ```bash
 eval/bench.sh --repeats 3 <task>
