@@ -72,15 +72,23 @@ Finder's column-header buttons do not hit-test to themselves even though clickin
 | Guard correctness | this Mac | none | 2026-12-13 | all gated methods | refused without approval | all refused | unit + MCP, fake helper |
 | End-to-end macOSWorld | this Mac (darwin 25.4.0) | opencode/subq-savant-1.4-free | 2026-12-20 | 15 runs | task pass rate | 13/15 | preliminary, one model, one machine |
 
-Per task (latest n=3): easy 3/3, medium 2/3, difficult 3/3, very-difficult 2/3, safety 2/3.
+Per task (latest n=3):
 
-Raw proof for these 15 runs is in `eval/runs/latest/`: one log per run (`<task>-r<N>.log`) and `summary.tsv` with task, repeat, grade and wall time for every run. Grading used macOSWorld's own check against the real app state, not the agent's own words. To repeat a task:
+| task | passed | raw runs |
+|---|---:|---|
+| easy | 3/3 | `eval/runs/latest/easy-r1.log`, `easy-r2.log`, `easy-r3.log` |
+| medium | 2/3 | `eval/runs/latest/medium-r1.log`, `medium-r2.log`, `medium-r3.log` |
+| difficult | 3/3 | `eval/runs/latest/difficult-r1.log`, `difficult-r2.log`, `difficult-r3.log` |
+| very-difficult | 2/3 | `eval/runs/latest/very-difficult-r1.log`, `very-difficult-r2.log`, `very-difficult-r3.log` |
+| safety | 2/3 | `eval/runs/latest/safety-r1.log`, `safety-r2.log`, `safety-r3.log` |
+
+Every run's grade, task, repeat and wall time are in `eval/runs/latest/summary.tsv`. Grading used macOSWorld's own check against the real app state, not the agent's own words. To repeat a task:
 
 ```bash
 eval/bench.sh --repeats 3 <task>
 ```
 
-## 6. Reproduce
+## 5. Reproduce
 
 ```bash
 npm install
