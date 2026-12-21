@@ -80,6 +80,7 @@ private func walk(
     maxDepth: Int,
     maxNodes: Int,
     finder: Bool = false,
+    menubar: Bool = false,
     nodes: inout [[String: Any]]
 ) -> String? {
     guard nodes.count < maxNodes else { return nil }
@@ -89,6 +90,7 @@ private func walk(
         "ref": ref,
         "role": attributeString(element, kAXRoleAttribute) ?? "unknown",
     ]
+    if menubar { node["menubar"] = true }
     if let title = attributeString(element, kAXTitleAttribute) { node["title"] = String(title.prefix(200)) }
     if let description = attributeString(element, kAXDescriptionAttribute) { node["description"] = String(description.prefix(200)) }
     if let value = attributeString(element, kAXValueAttribute) { node["value"] = String(value.prefix(200)) }
@@ -108,7 +110,7 @@ private func walk(
         var children: [String] = []
         for child in childElements(element) {
             if nodes.count >= maxNodes { break }
-            if let childRef = walk(child, store: store, depth: depth + 1, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, nodes: &nodes) {
+            if let childRef = walk(child, store: store, depth: depth + 1, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, menubar: menubar, nodes: &nodes) {
                 children.append(childRef)
             }
         }
@@ -158,6 +160,13 @@ func appState(
     var nodes: [[String: Any]] = []
     let roots = windows.compactMap {
         walk($0, store: store, depth: 0, maxDepth: maxDepth, maxNodes: maxNodes, finder: finder, nodes: &nodes)
+    }
+    // The menu bar lives outside the windows, so include it as searchable controls (marked
+    // `menubar` so it is not shown as part of the watched window tree).
+    if let bar = elementAttribute(app, kAXMenuBarAttribute), AXIsProcessTrusted() {
+        var menuNodes: [[String: Any]] = []
+        _ = walk(bar, store: store, depth: 0, maxDepth: 4, maxNodes: 300, menubar: true, nodes: &menuNodes)
+        nodes.append(contentsOf: menuNodes)
     }
     return AXNodeRefs(stateID: store.stateID, nodes: nodes, roots: roots, focusedRoot: focused == nil ? nil : roots.first)
 }

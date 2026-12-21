@@ -44,12 +44,12 @@ The same protocol is implemented by the portable Linux and Windows providers in 
 
 macOS lets a trusted process inspect and control other apps through the Accessibility API (`AXUIElement`).
 
-- `Accessibility.swift` walks an app's windows and children into a tree, capped by depth and node count.
+- `Accessibility.swift` walks an app's windows and children into a tree, capped by depth and node count. It also walks the app's menu bar (up to 300 nodes, marked `menubar`) so menu bar items and menu commands are searchable by name; those nodes stay out of the observed window tree.
 - Each element gets a short ref (`e1`, `e2`, ...) stored in `AXStore`. A new observation creates a new store state with a new `stateId`, so a ref from an old screen is rejected as stale.
 - Nodes carry role, title, description, value, subrole, disabled/selected flags and a Finder file-list marker. Numeric controls also expose `minValue`, `maxValue` and `numberValue`, so the agent reads a slider's real range instead of guessing it from the screen.
 - A "scratch" store is used for reads that belong to the safety check, so checking the screen never invalidates the agent's refs.
 - `focusedElementInfo`, `menuInfo` and `selectedItems` read the focused control, the menu bar (Undo state, shortcut target) and the current selection. The action pipeline uses `focused_element` after each action to report where focus went.
-- Document verification (`DocumentWindows.swift`) reads text areas, documents and structured content (tables, grids and their cells) inside the bound window, so an untitled note whose body is a table attachment is verified by its actual cell text. Sidebar outlines are excluded.
+- Document verification (`DocumentWindows.swift`) reads text areas, documents and structured content (tables, grids and their cells) inside the bound window, so an untitled note whose body is a table attachment is verified by its actual cell text. It also reports whether any plain text could be read (`readable`), so verification can mark a text check `unknown` instead of failing it. Sidebar outlines are excluded.
 - `scrollToVisible` brings an off-screen element into view. It uses the element's own scroll action when available, otherwise it scrolls the nearest ancestor with a visible frame by posting wheel events at that container's center. An AX scrollbar attribute is not required, which is why this works in apps such as System Settings. `focusElement` then gives the element keyboard focus when it has no clickable position.
 
 ## 4. CoreGraphics input handling

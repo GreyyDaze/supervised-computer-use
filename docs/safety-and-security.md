@@ -93,9 +93,9 @@ Observations show normal app content — refs, roles, states, control names and 
 
 Screenshots show normal app content; host-terminal windows and `COMPUTER_USE_EXCLUDE_BUNDLES` apps are still painted over so the agent cannot see its own terminal or excluded apps.
 
-Table verification normalizes the table shapes an app may expose through Accessibility (row-major, column-major and duplicated cell/row representations) before comparing, so a correct table is not reported as a mismatch while wrong placement still fails.
+Table verification normalizes the table shapes an app may expose through Accessibility (row-major, column-major and duplicated cell/row representations) before comparing, so a correct table is not reported as a mismatch while wrong placement still fails. Target selection is explicit: pressing a name that matches controls of different roles returns the candidates instead of silently choosing one, and menu bar items are searchable like window controls.
 
-Before a task is reported finished, `computer_finish_task` verifies the bound result window's actual content (`includes` and/or exact `table` rows/cells) and saved state. Document verification is bound to the window ID/token, so untitled documents such as a new Notes note work without matching a title. An app-reported unsaved change fails; when the app cannot report save state (autosaved or untitled documents), verified content is accepted.
+Before a task is reported finished, `computer_finish_task` verifies the bound result window's actual content (`includes` and/or exact `table` rows/cells) and saved state. Document verification is bound to the window ID/token, so untitled documents such as a new Notes note work without matching a title. Each check reports its own status (`verified`, `failed`, or `unknown`); an unreadable check (for example cell text not exposed as plain text) never fails or downgrades a check that passed. An app-reported unsaved change fails; when the app cannot report save state (autosaved or untitled documents), verified content is accepted. A verified finish marks the task released and frees the screen lock automatically; a failed finish keeps control held.
 
 ## 7. Secret handling
 

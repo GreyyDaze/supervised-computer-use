@@ -511,6 +511,66 @@ test("finish_task accepts verified content when the app cannot report save state
   })
 })
 
+test("press reports ambiguous controls across roles and can target the menu bar", async () => {
+  await withServer(["TextEdit"], { FAKE_MENUBAR: "1" }, async (client) => {
+    policy.setTask("flow", "format a table in TextEdit", "msg-menu")
+    await observe(client)
+    const ambiguous = await client.callTool({ name: "computer_press", arguments: { name: "Format" } })
+    assert.equal(ambiguous.isError, true)
+    assert.match(body(ambiguous), /different roles \(AXMenuBarItem, AXButton\)|different roles \(AXButton, AXMenuBarItem\)/)
+    const byRole = JSON.parse(body(await client.callTool({ name: "computer_press", arguments: { name: "Format", role: "AXMenuBarItem" } })))
+    assert.equal(byRole.pressed.role, "AXMenuBarItem")
+    assert.equal(byRole.pressed.ref, "m-format")
+    const item = JSON.parse(body(await client.callTool({ name: "computer_press", arguments: { name: "Table", role: "AXMenuItem" } })))
+    assert.equal(item.pressed.ref, "m-table")
+    const button = JSON.parse(body(await client.callTool({ name: "computer_press", arguments: { name: "Format", index: 0 } })))
+    assert.equal(button.pressed.role, "AXButton")
+  })
+})
+
+test("finish_task reports per-check statuses and releases control on verified success", async () => {
+  setFinder({})
+  await withServer(["Finder", "TextEdit"], { ...desktopEnv, FAKE_DOC_TABLE: "1" }, async (client) => {
+    policy.setTask("flow", desktopRequest, "msg-per-check")
+    await showDesktop(client)
+    const opened = await openTodo(client)
+    const id = JSON.parse(body(opened)).window.windowId
+    const done = await client.callTool({ name: "computer_finish_task", arguments: {
+      windowId: id,
+      document: { windowId: id, includes: ["IATA"], table: [["IATA", "ICAO"], ["SIN", "WSSS"]] },
+    } })
+    assert.notEqual(done.isError, true, body(done))
+    const receipt = JSON.parse(body(done))
+    assert.equal(receipt.verified, true)
+    assert.equal(receipt.released, true)
+    assert.deepEqual(receipt.document.checks, { text: "unknown", table: "verified", saved: "verified" })
+    assert.equal(policy.taskStateFor("flow")?.released, true)
+    const after = await client.callTool({ name: "computer_key", arguments: { key: "a" } })
+    assert.equal(after.isError, true)
+    assert.match(body(after), /released|No active computer-use session/)
+  })
+})
+
+test("a failed finish_task keeps screen control held", async () => {
+  setFinder({})
+  await withServer(["Finder", "TextEdit"], desktopEnv, async (client) => {
+    policy.setTask("flow", desktopRequest, "msg-failed-finish")
+    await showDesktop(client)
+    const opened = await openTodo(client)
+    const id = JSON.parse(body(opened)).window.windowId
+    const failed = await client.callTool({ name: "computer_finish_task", arguments: {
+      windowId: id,
+      document: { windowId: id, includes: ["Not in the document"] },
+    } })
+    assert.equal(failed.isError, true)
+    const receipt = JSON.parse(body(failed))
+    assert.equal(receipt.verified, false)
+    assert.equal(receipt.released, false)
+    assert.equal(receipt.document.checks.text, "failed")
+    assert.equal(policy.taskStateFor("flow")?.released, undefined)
+  })
+})
+
 test("list items: names visible and items closed unless named; sidebars and new items stay usable", async () => {
   const shield = await import("../../src/core/shield.ts")
   const nodes = [

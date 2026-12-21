@@ -136,5 +136,6 @@ func checkDocument(_ window: AXUIElement, name: String?, includes: [String]) thr
     let saved: Bool? = edited == true ? false : url != nil && before == false && edited == false ? true : nil
     let actual = values as String
     return ["matches": includes.map { actual.range(of: $0, options: .literal) != nil },
+            "readable": !actual.isEmpty,
             "saved": saved.map { $0 as Any } ?? NSNull()]
 }

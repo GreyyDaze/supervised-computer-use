@@ -3,7 +3,7 @@ import { itemLabel, listItems } from "./shield.ts"
 
 export type AXNode = {
   ref?: string; role?: string; subrole?: string; title?: string; description?: string; value?: string
-  enabled?: boolean; selected?: boolean; children?: string[]; finderFileList?: boolean
+  enabled?: boolean; selected?: boolean; children?: string[]; finderFileList?: boolean; menubar?: boolean
 }
 
 /** Each ref's role and text (its own title/description/value, else the first text below it), its

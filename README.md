@@ -22,7 +22,7 @@ It reduces risk. It does not remove it. Watch it while it works.
 - **App-by-app approval.** The agent asks for named apps. You allow or deny them for the session. Browsers and trading apps are view-only. Terminals and code editors are click-only. Password managers are always refused.
 - **A check before every action.** A safety check looks at what is really on screen before each input. It refuses permission changes, purchases and sign-ins. It hands password fields to you. It asks you before risky actions such as send, delete or submit, depending on the mode you choose.
 - **Secrets hidden, content visible.** The agent sees app content - controls, fields, notes, tables and screenshots - so it can act and verify its own work. Recognized secrets (keys, tokens, card numbers, passwords) and password fields stay masked.
-- **Verified results.** After an action, the system reads the screen again and reports what changed, where focus went, and warns when structured content (a table, row, cell or text area) disappeared. Verification can target one element or an exact table structure, tolerates duplicate accessibility representations of the same table, and reports `unknown` with a next step when content cannot be read. The agent must check the result before saying a task is done.
+- **Verified results.** After an action, the system reads the screen again and reports what changed, where focus went, and warns when structured content (a table, row, cell or text area) disappeared. Verification can target one element or an exact table structure, tolerates duplicate accessibility representations of the same table, and reports each check separately (`verified`, `failed`, `unknown`) so one unreadable check never fails a check that passed. The agent must check the result before saying a task is done; a verified `computer_finish_task` releases screen control automatically, while a failed one keeps it held.
 - **Window control.** List windows, focus or move one, resize it, place it on a display, or close it - with one-time consent for a single window when the app is not approved.
 - **Budgets and a stuck detector.** Optional step and time limits, and a block after the same action fails three times. Only you can start a new budget.
 - **Emergency stop.** Pressing Esc blocks input at once and ends the session.
@@ -44,7 +44,7 @@ The full path of one action:
 5. **The helper acts** - only if all checks pass. It sends the click or key, or reads the screen.
 6. **The result is filtered and verified.** Secrets are masked, the screen is read again to see what changed, and table/document structure is checked before finishing.
 7. **The decision is logged.** Then the agent continues, or stops and reports.
-8. **The task ends** when the agent releases the screen, when the session ends, or when you press Esc.
+8. **The task ends** when a verified `computer_finish_task` releases the screen automatically, when the agent releases it, when the session ends, or when you press Esc.
 
 If a check refuses an action, the agent gets a clear error and must not try another route around it.
 
@@ -237,9 +237,9 @@ Submit a task with `/supervised-computer-use <task>`. OpenCode shows the apps th
 
 The server offers grouped tools, among them:
 
-- **Look and act:** `computer_launch_app`, `computer_observe`, `computer_press`, `computer_click_ref`, `computer_ax_action`, `computer_type` (at the current focus, or into one element by `ref`, with per-value verification), `computer_key`, `computer_scroll`, `computer_scroll_to`, `computer_focus_element`, `computer_find_text`, `computer_click_text`, `computer_grid`, `computer_click_cell`
-- **Verify:** `computer_expect` (text, one target `ref`, or optional exact table rows/cells; returns `verified`, `failed` or `unknown` with a next step), `computer_diff`, `computer_wait_for_text`, `computer_wait_for_window`
-- **Files and documents:** `computer_open_item`, `computer_read_text`, `computer_edit_text`, `computer_finish_task` (verifies exact text or table structure; an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state)
+- **Look and act:** `computer_launch_app`, `computer_observe`, `computer_press` (window controls and menu bar; lists cross-role matches instead of silently picking one), `computer_click_ref`, `computer_ax_action`, `computer_type` (at the current focus, or into one element by `ref`, with per-value verification), `computer_key`, `computer_scroll`, `computer_scroll_to`, `computer_focus_element`, `computer_find_text`, `computer_click_text`, `computer_grid`, `computer_click_cell`
+- **Verify:** `computer_expect` (text, one target `ref`, or optional exact table rows/cells; reports per-check status — `verified`, `failed` or `unknown` — with a next step), `computer_diff`, `computer_wait_for_text`, `computer_wait_for_window`
+- **Files and documents:** `computer_open_item`, `computer_read_text`, `computer_edit_text`, `computer_finish_task` (verifies exact text or table structure with per-check statuses; an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state; a verified finish releases screen control automatically)
 - **Windows and screens:** `computer_list_windows`, `computer_list_displays`, `computer_screenshot`, `computer_capture_window`, `computer_focus`, `computer_window_action`, `computer_set_window_bounds`, `computer_place_window`
 - **Session and helpers:** `computer_status`, `computer_reset`, `computer_batch`, `computer_handoff_browser`, recording and replay tools, memory tools
 
@@ -286,7 +286,7 @@ Set these in the environment your agent starts the server with.
 ### Automated tests
 
 ```bash
-npm test          # 212 tests, all passing
+npm test          # 215 tests, all passing
 npm run typecheck # TypeScript type check
 ```
 

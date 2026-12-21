@@ -44,7 +44,7 @@ import {
   type AppInfo,
   type Policy,
 } from "./security.ts"
-import { auditDecision, budgetFor, expectItemClarification, grantAccess, revokeSession } from "../policy/index.ts"
+import { auditDecision, budgetFor, expectItemClarification, grantAccess, markTaskReleased, revokeSession } from "../policy/index.ts"
 import {
   HIDDEN,
   editAnchor,
@@ -88,6 +88,7 @@ import {
 } from "./constants.ts"
 
 const bridge = new NativeBridge()
+type CheckStatus = "verified" | "failed" | "unknown"
 const server = new McpServer({ name: "computer-use-core", version: "0.1.0" })
 /** A smaller tool set, opt-in with COMPUTER_USE_TOOLS=core. By default every tool is listed:
  *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
@@ -1083,9 +1084,11 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     bundleID: appInfo?.bundleId,
     version: appInfo?.version,
   }
-  const view = skeletonNodes(result.nodes)
+  // Menu bar controls are searchable by computer_press but are not part of the window view.
+  const windowNodes = result.nodes.filter((node) => !node.menubar)
+  const view = skeletonNodes(windowNodes)
   const tree = formatTree(view, result.roots)
-  const summary = observationSummary(result.nodes, view)
+  const summary = observationSummary(windowNodes, view)
   setObservation(appRef, {
     axSignature: axSignature(result.nodes),
     // Only what the model was shown may be remembered.
@@ -1835,13 +1838,30 @@ server.registerTool(
     const tableMatched = table ? tableMatches(scopedNodes, table) : true
     const structureUnreadable = !!table && !tableMatched && !hasTableStructure(scopedNodes)
     const targetUnreadable = !!ref && !!expected && !hasExpected && !scopedText.trim()
-    const ok = hasExpected && !hasForbidden && tableMatched
-    const status = ok ? "verified" : structureUnreadable || targetUnreadable ? "unknown" : "failed"
+    // Each check reports its own status, so one unreadable check never fails (or downgrades) a
+    // check that passed. Worst status across checks decides overall, with verified beating unknown.
+    const textRequested = !!(expected || notText)
+    const textStatus: CheckStatus | undefined = !textRequested
+      ? undefined
+      : (expected && !hasExpected) || hasForbidden
+        ? targetUnreadable ? "unknown" : "failed"
+        : "verified"
+    const tableStatus: CheckStatus | undefined = !table
+      ? undefined
+      : tableMatched ? "verified" : structureUnreadable ? "unknown" : "failed"
+    const checks = { ...(textStatus ? { text: textStatus } : {}), ...(tableStatus ? { table: tableStatus } : {}) }
+    const statuses = Object.values(checks)
+    const status: CheckStatus | "verified" = statuses.includes("failed") ? "failed"
+      : statuses.includes("verified") ? "verified"
+        : statuses.length ? "unknown" : "verified"
+    const ok = status === "verified"
+    const failed = status === "failed"
+    const unknown = status === "unknown"
     const note = ok
       ? undefined
       : targetUnreadable
         ? "The target element exposed no readable text, so its content could not be verified."
-        : structureUnreadable
+        : structureUnreadable || (unknown && tableStatus === "unknown")
           ? "No table or grid structure could be read here, so cell placement could not be verified."
           : !hasExpected
             ? "The expected text was not found on the target."
@@ -1852,7 +1872,7 @@ server.registerTool(
       ? undefined
       : targetUnreadable
         ? `Call computer_read_text on ${ref} or observe again, then verify the intended element.`
-        : structureUnreadable
+        : structureUnreadable || (unknown && tableStatus === "unknown")
           ? "Observe the app again with more depth (computer_observe maxDepth 14) or verify each cell with computer_expect({ text, ref })."
           : !hasExpected
             ? "Observe the target again and retry the step or undo it, then verify again."
@@ -1879,7 +1899,7 @@ server.registerTool(
             : undefined,
         },
       })
-    } else if (lastAction) {
+    } else if (lastAction && failed) {
       recordNegative({
         app: currentApp() ?? { name: "unknown" },
         intent: expected ?? JSON.stringify(table ?? ""),
@@ -1887,7 +1907,7 @@ server.registerTool(
         reason: "expect_failed",
       })
     }
-    return text({ ok, status, ...(ref ? { ref } : {}), hasExpected, hasForbidden, tableMatched, stateId, evidenceID: ok ? evidenceID : undefined, ...(note ? { note } : {}), ...(next ? { next } : {}) })
+    return text({ ok, status, checks, ...(ref ? { ref } : {}), hasExpected, hasForbidden, tableMatched, stateId, evidenceID: ok ? evidenceID : undefined, ...(note ? { note } : {}), ...(next ? { next } : {}) })
   },
 )
 
@@ -2373,7 +2393,7 @@ server.registerTool(
   "computer_press",
   {
     description:
-      "Press a control by its visible name, such as a button, menu item, tab, sidebar item or swatch (\"New Note\", \"Table\", \"Appearance\"). The server finds it in the latest observation of the app, so no stateId or ref is needed. Reports what changed. If several controls share the name, it lists them: pass `index`. For a named file or list item, `open: true` sends Open only after verifying the live selection. Observe where the item should open to confirm.",
+      "Press a control by its visible name, such as a button, menu bar item, menu item, tab, sidebar item or swatch (\"New Note\", \"Format\", \"Table\", \"Appearance\"). Searches the app's window controls and menu bar from the latest observation, so no stateId or ref is needed. Reports what changed and which control it pressed (ref, role, title). If controls of different roles share the name, it lists them instead of picking one: pass `role` or `index`. For a named file or list item, `open: true` sends Open only after verifying the live selection. Observe where the item should open to confirm.",
     inputSchema: {
       name: z.string().describe("The control's visible name, e.g. Save, Table, Appearance."),
       pid: z.number().int().optional().describe("The app's pid. Default: the app observed last."),
@@ -2406,26 +2426,43 @@ server.registerTool(
       }
       const latest = latestStateByPid.get(target)
       let stateId = latest
-      let matches = latest ? find(snapshots.get(latest)?.view ?? []) : []
+      const searchable = (id: string | undefined) =>
+        skeletonNodes((id ? snapshots.get(id)?.nodes : undefined) ?? [])
+      let matches = latest ? find(searchable(latest)) : []
       if (!matches.length) {
         const fresh = await insideWait.run(true, () => observeApp(target, appName, observeOptionsByPid.get(target) ?? DEFAULT_OBSERVE))
         stateId = fresh.stateId
-        matches = find(fresh.view)
+        matches = find(searchable(fresh.stateId))
       }
       if (!matches.length || !stateId) return failure(`No control named "${name}" in this app. Observe it and use a ref, or try another name.`)
-      const top = matches.filter((node) => node.role === matches[0].role)
-      if (index === undefined && top.length > 1) {
+      const pressableMatches = matches.filter((node) => PRESSABLE.includes(node.role))
+      const pool = pressableMatches.length ? pressableMatches : matches
+      const roles = [...new Set(pool.map((node) => node.role))]
+      const candidates = () => JSON.stringify(
+        pool.slice(0, 10).map((node, at) => ({
+          index: at, ref: node.ref, role: node.role,
+          ...(node.title ? { title: node.title } : node.description ? { description: node.description } : {}),
+        })),
+      )
+      // Never pick one silently when different kinds of controls share the name.
+      if (index === undefined && roles.length > 1) {
         return failure(
-          `${top.length} controls are named "${name}". Call again with index: ${JSON.stringify(
-            top.slice(0, 10).map((node, at) => ({ index: at, ref: node.ref, role: node.role })),
-          )}`,
+          `${pool.length} controls named "${name}" match different roles (${roles.join(", ")}). Call again with role or index: ${candidates()}`,
         )
       }
-      const chosen = (index === undefined ? top : matches)[index ?? 0]
+      const top = pool.filter((node) => node.role === pool[0].role)
+      if (index === undefined && top.length > 1) {
+        return failure(`${top.length} controls are named "${name}". Call again with index: ${candidates()}`)
+      }
+      const chosen = index === undefined ? top[0] : pool[index]
       if (!chosen) return failure(`No match at index ${index}.`)
       const params = { stateId, ref: chosen.ref, action: "press" }
       const result = await guardedCall<Record<string, unknown>>("ax_action", params)
-      return withChanges({ ...result, pressed: { name, ref: chosen.ref, role: chosen.role } }, params)
+      const label = chosen.title || chosen.description || chosen.value
+      const matchInfo = { name, ref: chosen.ref, role: chosen.role,
+        ...(typeof label === "string" && label ? { title: label.slice(0, 80) } : {}),
+        ...(pool.length > 1 ? { matches: pool.length } : {}) }
+      return withChanges({ ...result, pressed: matchInfo }, params)
     } catch (error) {
       return failure(error)
     }
@@ -2560,29 +2597,48 @@ async function verifyDocument(document: z.output<typeof documentCheck>, policy: 
   const access = decide("activate_app", {}, [app], policy)
   if (!access.ok) throw new Error(access.message)
   requireCurrentTask(policy)
-  const result = await bridge.call<{ saved: boolean | null; matches: boolean[] }>("document_status", {
+  const result = await bridge.call<{ saved: boolean | null; matches: boolean[]; readable?: boolean }>("document_status", {
     windowId: document.windowId, windowToken: token,
     ...(document.name ? { name: document.name } : {}), includes: document.includes,
   })
   requireCurrentTask(policy)
+  const textRequested = document.includes.length > 0
   const textMatched = result.matches.length === document.includes.length && result.matches.every(Boolean)
   let tableMatched = true
+  let tableNodes: Parameters<typeof tableMatches>[0] = []
   if (document.table) {
-    const state = await bridge.call<{ nodes?: AXNode[] }>("get_app_state", {
+    const state = await bridge.call<{ nodes?: Parameters<typeof tableMatches>[0] }>("get_app_state", {
       pid, maxDepth: 20, maxNodes: 2000, scratch: true,
     })
     requireCurrentTask(policy)
-    tableMatched = tableMatches((state.nodes ?? []) as never, document.table)
+    tableNodes = state.nodes ?? []
+    tableMatched = tableMatches(tableNodes, document.table)
   }
+  // Per-check statuses: a check the app cannot answer is "unknown" and never fails or downgrades
+  // a check that passed. Plain document text may not include cells stored as structured content.
+  const missing = document.includes.filter((_, index) => result.matches[index] !== true)
+  const verifiedTableText = tableMatched && document.table ? document.table.flat().join("\n").toLowerCase() : ""
+  const missingInStructured = !!verifiedTableText && missing.length > 0 &&
+    missing.every((value) => verifiedTableText.includes(value.toLowerCase()))
+  const textStatus: CheckStatus | "not_requested" = !textRequested
+    ? "not_requested"
+    : textMatched ? "verified" : result.readable === false || missingInStructured ? "unknown" : "failed"
+  const tableStatus: CheckStatus | "not_requested" = !document.table
+    ? "not_requested"
+    : tableMatched ? "verified" : hasTableStructure(tableNodes) ? "failed" : "unknown"
+  const savedStatus: CheckStatus | "not_requested" = !document.requireSaved
+    ? "not_requested" : result.saved === false ? "failed" : result.saved === true ? "verified" : "unknown"
+  const checks = { text: textStatus, table: tableStatus, saved: savedStatus }
+  const requested = [textStatus, tableStatus].filter((value) => value !== "not_requested")
   // An explicit unsaved state fails; an app that cannot report save state (null) does not
   // block verified content, because untitled and autosaved documents never report "saved".
-  const verified = textMatched && tableMatched && (!document.requireSaved || result.saved !== false)
-  auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, tableMatched, verified, sessionID: policy.sessionID })
-  return { ...(document.name ? { name: document.name } : {}), saved: result.saved, textMatched, tableMatched, verified }
+  const verified = !requested.includes("failed") && savedStatus !== "failed" && requested.includes("verified")
+  auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, tableMatched, checks, verified, sessionID: policy.sessionID })
+  return { ...(document.name ? { name: document.name } : {}), saved: result.saved, textMatched, tableMatched, checks, verified }
 }
 
 if (process.platform === "darwin") server.registerTool("computer_finish_task", {
-  description: "Verify the document content (required with windowId), close only the task-opened helper windows you explicitly list, then leave the exact result window or named Quick Look preview in front. Release screen control separately once this succeeds.",
+  description: "Verify the document content (required with windowId), close only the task-opened helper windows you explicitly list, then leave the exact result window or named Quick Look preview in front. Returns per-check statuses (verified, failed, unknown); one unreadable check never fails a check that passed. On verified success screen control is released automatically (released: true); a failed verification keeps it held (released: false).",
   inputSchema: z.strictObject({
     windowId: windowIdSchema.optional().describe("Final window to leave in front."),
     preview: z.strictObject({ name: z.string().min(1), pid: z.number().int().positive().optional() }).optional()
@@ -2617,14 +2673,15 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
         if (!target.token) return failure("The result window cannot be verified. Choose an accessible window from computer_list_windows.")
       }
       if (windowId && !document) {
-        return failure("Content verification is required: pass document with windowId and includes or table.")
+        return failure("Content verification is required: pass document with windowId and includes or table. Screen control is still held.")
       }
       const checked = document && await verifyDocument(document, policy)
       if (checked && !checked.verified) {
-        return { ...withBudget({ verified: false, document: checked,
-          message: !checked.textMatched ? "The expected text was not verified in the named document."
-            : !checked.tableMatched ? "The table layout or cell contents were not verified in the named document."
-              : "The app reports unsaved changes in the document. Save it in the app, then verify again." }), isError: true }
+        return { ...withBudget({ verified: false, released: false, document: checked,
+          message: checked.checks.text === "failed" ? "The expected text was not verified in the named document."
+            : checked.checks.table === "failed" ? "The table layout or cell contents were not verified in the named document."
+              : checked.checks.saved === "failed" ? "The app reports unsaved changes in the document. Save it in the app, then verify again."
+                : "No requested content check was verified in the named document." }), isError: true }
       }
       const liveIds = cleanup.length ? await knownWindowIds() : undefined
       for (const { id, expectedWindow } of cleanup) {
@@ -2635,7 +2692,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
         }
         const result = await windowTools.applyWindow("window_action", { windowId: id, action: "close", expectedWindow }, signal)
         if (result.outcome !== "closed") {
-          return { ...withBudget({ verified: false, closedWindowIds, cleanup: result, document: checked }), isError: true }
+          return { ...withBudget({ verified: false, released: false, closedWindowIds, cleanup: result, document: checked }), isError: true }
         }
         closedWindowIds.push(id)
       }
@@ -2655,7 +2712,13 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
       }
       requireCurrentTask(policy)
       if (!focused) throw new Error("The final window was not verified in front.")
-      return withBudget({ verified: true, window: focused, document: checked, closedWindowIds })
+      // Finish is the end of the task: release screen control from the shared task state so the
+      // agent does not need a separate release round-trip. Grants are kept for later tasks.
+      if (policy.sessionID) {
+        markTaskReleased(policy.sessionID)
+        revokeSession(policy.sessionID, { keepGrants: true })
+      }
+      return withBudget({ verified: true, released: true, window: focused, document: checked, closedWindowIds })
     })
   } catch (error) {
     return { ...withBudget({ verified: false, closedWindowIds, message: error instanceof Error ? error.message : String(error) }), isError: true }

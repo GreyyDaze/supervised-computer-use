@@ -211,6 +211,7 @@ export interface AXNode {
   value?: string
   children?: string[]
   finderFileList?: boolean
+  menubar?: boolean
   [key: string]: unknown
 }
 

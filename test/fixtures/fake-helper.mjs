@@ -367,7 +367,7 @@ const handlers = {
   },
   document_status: ({ windowId, windowToken, includes }) => {
     if (windowId !== 3 || windowToken !== "token-3") throw new Error("The document window changed.")
-    return { saved: process.env.FAKE_SAVED_UNKNOWN === "1" ? null : documentSaved, matches: includes.map((term) => documentText.includes(term)) }
+    return { saved: process.env.FAKE_SAVED_UNKNOWN === "1" ? null : documentSaved, readable: true, matches: includes.map((term) => documentText.includes(term)) }
   },
   window_action: (params) => manageWindow("window_action", params),
   set_window_bounds: (params) => manageWindow("set_window_bounds", params),
@@ -447,10 +447,27 @@ function desktopAppState(params) {
     return { stateId, roots, focusedRoot: "f-window", nodes }
   }
   if (params.pid === reminders.pid) return { stateId, roots: ["r-window"], nodes: reminderNodes() }
-  if (params.pid === 101 && openDocument) return { stateId, roots: ["d-window"], nodes: [
-    { ref: "d-body", role: "AXTextArea", value: documentText },
-    { ref: "d-window", role: "AXWindow", title: openDocument, children: ["d-body"] },
-  ] }
+  if (params.pid === 101 && openDocument) {
+    // FAKE_DOC_TABLE=1: a 2x2 table stored as structured content, absent from plain document text.
+    const tableNodes = process.env.FAKE_DOC_TABLE === "1" ? [
+      { ref: "d-t1", role: "AXStaticText", value: "IATA" },
+      { ref: "d-t2", role: "AXStaticText", value: "ICAO" },
+      { ref: "d-tr1", role: "AXRow", children: ["d-tc1", "d-tc2"] },
+      { ref: "d-tc1", role: "AXCell", children: ["d-t1"] },
+      { ref: "d-tc2", role: "AXCell", children: ["d-t2"] },
+      { ref: "d-t3", role: "AXStaticText", value: "SIN" },
+      { ref: "d-t4", role: "AXStaticText", value: "WSSS" },
+      { ref: "d-tr2", role: "AXRow", children: ["d-tc3", "d-tc4"] },
+      { ref: "d-tc3", role: "AXCell", children: ["d-t3"] },
+      { ref: "d-tc4", role: "AXCell", children: ["d-t4"] },
+      { ref: "d-tbl", role: "AXTable", children: ["d-tr1", "d-tr2"] },
+    ] : []
+    return { stateId, roots: ["d-window"], nodes: [
+      { ref: "d-body", role: "AXTextArea", value: documentText },
+      ...tableNodes,
+      { ref: "d-window", role: "AXWindow", title: openDocument, children: ["d-body", ...(tableNodes.length ? ["d-tbl"] : [])] },
+    ] }
+  }
   return staticAppState(params)
 }
 
@@ -464,6 +481,14 @@ function staticAppState(params) {
         { ref: "tbl", role: "AXTable", children: ["tr1"] },
       ]
     : []
+  // FAKE_MENUBAR=1: menu bar controls live outside the window tree, like the real helper.
+  const menuNodes = process.env.FAKE_MENUBAR === "1" ? [
+    { ref: "m-table", role: "AXMenuItem", title: "Table", menubar: true },
+    { ref: "m-format-menu", role: "AXMenu", children: ["m-table"], menubar: true },
+    { ref: "m-format", role: "AXMenuBarItem", title: "Format", children: ["m-format-menu"], menubar: true },
+    { ref: "m-bar", role: "AXMenuBar", children: ["m-format"], menubar: true },
+    { ref: "m-format-btn", role: "AXButton", title: "Format" },
+  ] : []
   return {
     ...(params.includeScreenshot ? { screenshot: "iVBORw0KGgo=", frame: { frameId: "frame-2", width: 10, height: 10 } } : {}),
     stateId: `state-${params.pid}`,
@@ -472,6 +497,7 @@ function staticAppState(params) {
       params.pid === 101
         ? [
             ...tableNodes,
+            ...menuNodes,
             { ref: "e2", role: "AXStaticText", value: "Hello" },
             { ref: "e3", role: "AXButton", title: "OK" },
             { ref: "e4", role: "AXButton", title: "Broken" },

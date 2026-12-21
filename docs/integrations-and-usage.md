@@ -21,7 +21,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 **See and act**
 - `computer_launch_app` - open an app by name or bundle id; returns its first screen
 - `computer_observe` - the app's accessibility tree: refs, roles, control names and content text (secrets masked); attaches a screenshot when controls have no names
-- `computer_press` - press a control by its visible name; `open: true` verifies and opens a uniquely named item
+- `computer_press` - press a control by its visible name, searching window controls and the menu bar; reports which control it pressed and lists matches when different roles share the name (pass `role` or `index`); `open: true` verifies and opens a uniquely named item
 - `computer_click_ref` - click an element by ref from the latest screen
 - `computer_ax_action` - `press`, `set_value` or `confirm` on a ref
 - `computer_type` / `computer_key` / `computer_scroll` - typing at the current focus or into one element by `ref` (including several values in order), key chords, scrolling. Each typed value reports `landed` (true, false, or null with the next step in `note`). Every action result also reports `focused` and warns when structured content was removed.
@@ -31,7 +31,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_grid` / `computer_click_cell` - a labeled grid for apps that do not name their controls
 
 **Verify**
-- `computer_expect` - is the expected text on screen (and the forbidden text absent)? Pass `ref` to verify one specific element, and `table` for exact row/cell structure. Returns `status` (`verified`, `failed` or `unknown`) and, when not verified, the next step in `note`/`next`. Table checks normalize the different accessibility layouts an app may expose.
+- `computer_expect` - is the expected text on screen (and the forbidden text absent)? Pass `ref` to verify one specific element, and `table` for exact row/cell structure. Returns per-check `checks` (`verified`, `failed`, `unknown`), overall `status`, and, when not verified, the next step in `note`/`next`; one unreadable check never fails a check that passed. Table checks normalize the different accessibility layouts an app may expose.
 - `computer_diff` - compare two observed states
 - `computer_wait_for_text` / `computer_wait_for_window` - poll until it appears
 
@@ -39,7 +39,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_open_item` - open a named Finder item in `edit`, `preview` (Quick Look) or `default` mode
 - `computer_read_text` - read one non-secret element's text in chunks
 - `computer_edit_text` - replace exact text inside one editable field
-- `computer_finish_task` - verify the bound document window's content (requires `document` with `windowId` and `includes` or `table`; `name` is optional, so untitled windows work; an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state), close task-opened helper windows, leave the result window in front
+- `computer_finish_task` - verify the bound document window's content with per-check statuses (requires `document` with `windowId` and `includes` or `table`; `name` is optional, so untitled windows work; an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state; one unreadable check never fails a check that passed), close task-opened helper windows, leave the result window in front; a verified finish releases screen control automatically (`released: true`), while a failed finish keeps it held (`released: false`)
 
 **Windows and screens**
 - `computer_list_windows` / `computer_list_displays` / `computer_list_apps` / `computer_frontmost_app`
