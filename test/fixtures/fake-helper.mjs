@@ -33,6 +33,7 @@ let fieldValue = process.env.FAKE_FIELD_VALUE
 let targetValue = process.env.FAKE_TARGET_VALUE
 const targetRef = process.env.FAKE_TARGET_REF
 let typingDrops = Number(process.env.FAKE_DROP_TYPING ?? 0)
+let clipboardText
 let tablePresent = process.env.FAKE_TABLE_REMOVES_ON_RETURN === "1"
 let armed = false
 let stopped = false
@@ -273,6 +274,14 @@ const handlers = {
     if (process.env.FAKE_RETURN_ADDS && params.key === "return") {
       addedRows.push({ ref: `r${addedRows.length + 1}`, role: "AXButton", title: `Item ${addedRows.length + 1}` })
     }
+    if (params.key === "cmd+v") {
+      // Clipboard paste: independent of Unicode typing, but still subject to scripted drops.
+      if (typingDrops > 0) typingDrops -= 1
+      else if (process.env.FAKE_PASTE_FAIL !== "1" && clipboardText !== undefined) {
+        if (fieldValue !== undefined) fieldValue += clipboardText
+        if (targetValue !== undefined) targetValue += clipboardText
+      }
+    }
     return { ok: true, key: params.key }
   },
   get_app_state: (params) => {
@@ -332,7 +341,13 @@ const handlers = {
       .filter((line) => line.toLowerCase().includes(String(params.query).toLowerCase()))
       .map((line) => ({ text: line, x: 10, y: 10, width: 5, height: 5, confidence: 1, frameId: params.frameId })),
   }),
-  clipboard_read: () => ({ text: `password: ${SECRET_KEY}`, length: 46 }),
+  clipboard_read: () => clipboardText !== undefined
+    ? { text: clipboardText, length: clipboardText.length }
+    : { text: `password: ${SECRET_KEY}`, length: 46 },
+  clipboard_write: ({ text = "" }) => {
+    clipboardText = text
+    return { ok: true, length: text.length }
+  },
   element_text: (params) => {
     if (desktopTodo && params.ref === "d-body") {
       checkRef(params.stateId, params.ref)
@@ -412,16 +427,16 @@ const handlers = {
       armed = false
       out({ event: "user_stop", key: "escape", at: new Date().toISOString() })
     }
-    if (desktopTodo && (params.targetPID ?? frontmost.pid) === reminders.pid && reminderDraft !== undefined) reminderDraft += params.text
-    if (fieldValue !== undefined) {
-      if (typingDrops > 0) typingDrops -= 1
-      else fieldValue += params.text
+    const via = params.via ?? "unicode"
+    // FAKE_UNICODE_FAIL / FAKE_KEYS_FAIL: that delivery method is ignored by the app.
+    const lost = typingDrops > 0 || (via === "keys" ? process.env.FAKE_KEYS_FAIL === "1" : process.env.FAKE_UNICODE_FAIL === "1")
+    if (typingDrops > 0) typingDrops -= 1
+    if (!lost) {
+      if (desktopTodo && (params.targetPID ?? frontmost.pid) === reminders.pid && reminderDraft !== undefined) reminderDraft += params.text
+      if (fieldValue !== undefined) fieldValue += params.text
+      if (targetValue !== undefined) targetValue += params.text
     }
-    if (targetValue !== undefined) {
-      if (typingDrops > 0) typingDrops -= 1
-      else targetValue += params.text
-    }
-    return { ok: true, length: String(params.text ?? "").length }
+    return { ok: true, length: lost ? 0 : String(params.text ?? "").length, via }
   },
 }
 

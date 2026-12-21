@@ -24,7 +24,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_press` - press a control by its visible name, searching window controls and the menu bar; reports which control it pressed and lists matches when different roles share the name (pass `role` or `index`); `open: true` verifies and opens a uniquely named item
 - `computer_click_ref` - click an element by ref from the latest screen
 - `computer_ax_action` - `press`, `set_value` or `confirm` on a ref
-- `computer_type` / `computer_key` / `computer_scroll` - typing at the current focus or into one element by `ref` (including several values in order), key chords, scrolling. Each typed value reports `landed` (true, false, or null with the next step in `note`). Every action result also reports `focused` and warns when structured content was removed.
+- `computer_type` / `computer_key` / `computer_scroll` - typing at the current focus or into one element by `ref` (including several values in order), key chords, scrolling. Typing checks the target after each delivery and falls back from Unicode text to key events and then clipboard paste when the app ignores a method, restoring the clipboard and remembering the method that worked. Each typed value reports `landed` and `delivery` (true, false, or null with the next step in `note`). Key names use US-layout key codes. Every action result also reports `focused` and warns when structured content was removed.
 - `computer_scroll_to` - scroll an element's area until a control that is below the visible area is on screen
 - `computer_focus_element` - give an element keyboard focus when it has no clickable geometry
 - `computer_find_text` / `computer_click_text` - OCR text search and click

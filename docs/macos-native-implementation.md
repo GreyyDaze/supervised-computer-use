@@ -48,7 +48,7 @@ macOS lets a trusted process inspect and control other apps through the Accessib
 - Each element gets a short ref (`e1`, `e2`, ...) stored in `AXStore`. A new observation creates a new store state with a new `stateId`, so a ref from an old screen is rejected as stale.
 - Nodes carry role, title, description, value, subrole, disabled/selected flags and a Finder file-list marker. Numeric controls also expose `minValue`, `maxValue` and `numberValue`, so the agent reads a slider's real range instead of guessing it from the screen.
 - A "scratch" store is used for reads that belong to the safety check, so checking the screen never invalidates the agent's refs.
-- `focusedElementInfo`, `menuInfo` and `selectedItems` read the focused control, the menu bar (Undo state, shortcut target) and the current selection. The action pipeline uses `focused_element` after each action to report where focus went.
+- `focusedElementInfo`, `menuInfo` and `selectedItems` read the focused control, the menu bar (Undo state, shortcut target) and the current selection. The focused control also includes its own and descendant text, so typing into table cells and composite fields can be verified before and after. The action pipeline uses `focused_element` after each action to report where focus went.
 - Document verification (`DocumentWindows.swift`) reads text areas, documents and structured content (tables, grids and their cells) inside the bound window, so an untitled note whose body is a table attachment is verified by its actual cell text. It also reports whether any plain text could be read (`readable`), so verification can mark a text check `unknown` instead of failing it. Sidebar outlines are excluded.
 - `scrollToVisible` brings an off-screen element into view. It uses the element's own scroll action when available, otherwise it scrolls the nearest ancestor with a visible frame by posting wheel events at that container's center. An AX scrollbar attribute is not required, which is why this works in apps such as System Settings. `focusElement` then gives the element keyboard focus when it has no clickable position.
 
@@ -59,7 +59,8 @@ macOS lets a trusted process inspect and control other apps through the Accessib
 - `click` sends mouse down/up with the correct click counter, so a second click on a selected file is "open", not "rename".
 - `drag` sends mouse-down, 12 intermediate moves, mouse-up. It stops moving if Esc was pressed, but always releases the button.
 - `typeText` sends a Unicode keyboard event, so any language works.
-- `pressKey` maps US-layout virtual key codes and modifier flags (`cmd+s`, `shift+tab`).
+- `typeKeyText` types text as one key event per character (US layout, with Shift for capitals and shifted symbols). The TypeScript core falls back to it, and then to clipboard paste, when an app ignores Unicode typing, verifying the target after each method.
+- `pressKey` maps US-layout virtual key codes and modifier flags (`cmd+s`, `shift+tab`). A single uppercase letter applies Shift.
 - `scroll` posts pixel-based wheel events. A variant takes a point and a target process, so wheel events land in a specific scrollable container without moving the user's cursor.
 
 Events go to the global HID tap by default, or to one process with `postToPid` when a target PID is given, so the user's real cursor and focus are not hijacked.

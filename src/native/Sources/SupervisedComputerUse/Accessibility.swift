@@ -374,6 +374,11 @@ func focusedElementInfo(pid: pid_t? = nil) -> [String: Any] {
     }
     var info = gateInfo(element)
     info["focused"] = true
+    // The focused element's own text and that of its subtree, so a table cell or a composite
+    // field can still be compared before and after typing. Never sent to the model as content.
+    if attributeString(element, kAXSubroleAttribute) != "AXSecureTextField" {
+        info["text"] = collectText(element, maxChars: 400)
+    }
     return info
 }
 
@@ -737,13 +742,8 @@ func openFinderFile(_ row: AXUIElement, pid: pid_t, name: String) throws -> Bool
 /// The full text of one element (its value, or its descendants' text), for a scoped read. The
 /// server decides whether the task allows the read, caps the length and filters secrets; this
 /// only collects. Password fields are never read.
-func elementText(store: AXStore, stateID: String?, ref: String, maxChars: Int) throws -> [String: Any] {
-    if let stateID, stateID != store.stateID {
-        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
-    }
-    guard let element = store.element(ref) else {
-        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
-    }
+/// Text under one element: its own value, or its descendants' values. Password fields are skipped.
+func collectText(_ element: AXUIElement, maxChars: Int) -> String {
     var parts: [String] = []
     var total = 0
     func visit(_ node: AXUIElement, _ depth: Int) {
@@ -758,6 +758,16 @@ func elementText(store: AXStore, stateID: String?, ref: String, maxChars: Int) t
         for child in childElements(node) { visit(child, depth + 1) }
     }
     visit(element, 0)
-    let text = parts.joined(separator: "\n")
-    return ["ref": ref, "text": String(text.prefix(maxChars)), "truncated": text.count > maxChars]
+    return String(parts.joined(separator: "\n").prefix(maxChars))
+}
+
+func elementText(store: AXStore, stateID: String?, ref: String, maxChars: Int) throws -> [String: Any] {
+    if let stateID, stateID != store.stateID {
+        throw CUError.notFound("Stale state. Call get_app_state again and use a fresh ref.")
+    }
+    guard let element = store.element(ref) else {
+        throw CUError.notFound("Unknown element ref \(ref). Call get_app_state first.")
+    }
+    let text = collectText(element, maxChars: maxChars)
+    return ["ref": ref, "text": text, "truncated": text.count >= maxChars]
 }

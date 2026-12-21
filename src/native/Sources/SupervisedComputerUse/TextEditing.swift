@@ -58,11 +58,14 @@ func setElementValue(_ element: AXUIElement, ref: String, value: String, replace
     guard status == .success || textArea && status == .cannotComplete else {
         throw CUError.failed("AX set_value failed on \(ref).")
     }
-    if textArea {
-        let verified = waitForDesktop(seconds: 0.3) { attributeString(element, kAXValueAttribute) == value }
-        result["ok"] = verified
-        result["verified"] = verified
-        if !verified { result["message"] = "The app did not confirm the new text. Check the document before retrying." }
+    // Verify every role: some elements accept the attribute write yet ignore the value.
+    let verified = waitForDesktop(seconds: 0.3) { attributeString(element, kAXValueAttribute) == value }
+    result["ok"] = verified
+    result["verified"] = verified
+    if !verified {
+        result["message"] = textArea
+            ? "The app did not confirm the new text. Check the document before retrying."
+            : "The app did not confirm the new value. Check it on screen before retrying."
     }
     return result
 }

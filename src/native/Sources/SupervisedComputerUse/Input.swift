@@ -5,11 +5,12 @@ import Foundation
 /// US-layout virtual key codes. Explicit map avoids parallel-array drift.
 private let keyCodes: [String: CGKeyCode] = [
     "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4,
-    "i": 19, "j": 38, "k": 40, "l": 37, "m": 46, "n": 45, "o": 20, "p": 21,
-    "q": 12, "r": 15, "s": 1, "t": 16, "u": 18, "v": 9, "w": 13, "x": 7,
-    "y": 17, "z": 6,
+    "i": 34, "j": 38, "k": 40, "l": 37, "m": 46, "n": 45, "o": 31, "p": 35,
+    "q": 12, "r": 15, "s": 1, "t": 17, "u": 32, "v": 9, "w": 13, "x": 7,
+    "y": 16, "z": 6,
     "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26,
     "8": 28, "9": 25,
+    "-": 27, "=": 24, "[": 33, "]": 30, "\\": 42, ";": 41, "'": 39, ",": 43, ".": 47, "/": 44, "`": 50,
     "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51,
     "backspace": 51, "escape": 53, "esc": 53, "up": 126, "down": 125,
     "left": 123, "right": 124, "home": 115, "end": 119, "pageup": 116,
@@ -103,6 +104,25 @@ func drag(from start: CGPoint, to end: CGPoint, targetPID: pid_t? = nil) {
     post(.leftMouseUp, end, .left, targetPID: targetPID)
 }
 
+/// Printable characters a US-layout key event can type: character -> (key code, needs Shift).
+private let characterKeys: [Character: (CGKeyCode, Bool)] = {
+    var map: [Character: (CGKeyCode, Bool)] = [:]
+    for ch in "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./` " {
+        if let code = keyCodes[String(ch)] { map[ch] = (code, false) }
+    }
+    for ch in "abcdefghijklmnopqrstuvwxyz" {
+        if let code = keyCodes[String(ch)] { map[Character(ch.uppercased())] = (code, true) }
+    }
+    let shifted: [Character: String] = [
+        "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+        "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`",
+    ]
+    for (ch, base) in shifted {
+        if let code = keyCodes[base] { map[ch] = (code, true) }
+    }
+    return map
+}()
+
 func typeText(_ text: String, targetPID: pid_t? = nil) {
     let characters = Array(text.utf16)
     guard !characters.isEmpty else { return }
@@ -115,15 +135,46 @@ func typeText(_ text: String, targetPID: pid_t? = nil) {
     }
 }
 
+/// Type text as ordinary key events, one key per character. Apps that ignore the single
+/// Unicode event above (rich text and table cells) still accept these.
+func typeKeyText(_ text: String, targetPID: pid_t? = nil) throws {
+    var events: [(CGKeyCode, Bool)] = []
+    for character in text {
+        if character == "\n" || character == "\r" {
+            events.append((36, false))
+            continue
+        }
+        if character == "\t" {
+            events.append((48, false))
+            continue
+        }
+        guard let entry = characterKeys[character] else {
+            throw CUError.badRequest("Key events cannot type '\(character)'; use Unicode typing for it.")
+        }
+        events.append(entry)
+    }
+    for (code, shift) in events {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { continue }
+        let flags: CGEventFlags = shift ? .maskShift : []
+        down.flags = flags
+        up.flags = flags
+        postEvent(down, targetPID: targetPID)
+        postEvent(up, targetPID: targetPID)
+        usleep(4_000)
+    }
+}
+
 func pressKey(_ combo: String, targetPID: pid_t? = nil) throws {
-    let parts = combo.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces).lowercased() }
-    guard let key = parts.last else { throw CUError.badRequest("Empty key combination.") }
+    let rawParts = combo.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+    guard let rawKey = rawParts.last, !rawKey.isEmpty else { throw CUError.badRequest("Empty key combination.") }
+    let key = rawKey.lowercased()
     guard let code = keyCodes[key] else {
         throw CUError.badRequest("Unknown key '\(key)'. Use cmd, shift, return, escape, or a-z.")
     }
-    var flags: CGEventFlags = []
-    for modifier in parts.dropLast() {
-        guard let flag = keyModifiers[modifier] else {
+    var flags: CGEventFlags = rawKey.count == 1 && rawKey.first?.isUppercase == true ? .maskShift : []
+    for modifier in rawParts.dropLast() {
+        guard let flag = keyModifiers[modifier.lowercased()] else {
             throw CUError.badRequest("Unknown modifier '\(modifier)'. Use cmd, shift, ctrl or option.")
         }
         flags.insert(flag)

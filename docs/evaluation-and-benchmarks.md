@@ -5,12 +5,12 @@ How the project is tested and what the measurements show - including what they d
 ## 1. Tests
 
 ```bash
-npm test          # 215 tests, all passing
+npm test          # 218 tests, all passing
 npm run typecheck
 ./scripts/verify.sh   # build, tests, smoke tests, benchmarks, doctor
 ```
 
-The 215 tests cover the policy store and lock, safety-check decisions, secret masking, content visibility, target-addressed typing and expectations, action evidence, explicit targeting across roles and the menu bar, per-check verification and automatic release on verified finish, table normalization (including column-major and duplicated accessibility layouts), item scope, window management, the installer, permission setup, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end. `test/core/guard.test.ts` additionally proves that every gated operation is refused without approval, and still refused for an app outside the one approved grant. `test/core/methods.test.ts` keeps the operation lists in sync.
+The 218 tests cover the policy store and lock, safety-check decisions, secret masking, content visibility, target-addressed typing with automatic delivery fallback and expectations, action evidence, explicit targeting across roles and the menu bar, per-check verification and automatic release on verified finish, table normalization (including column-major and duplicated accessibility layouts), item scope, window management, the installer, permission setup, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end. `test/core/guard.test.ts` additionally proves that every gated operation is refused without approval, and still refused for an app outside the one approved grant. `test/core/methods.test.ts` keeps the operation lists in sync.
 
 ## 2. Evaluation tasks
 

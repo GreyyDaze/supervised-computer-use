@@ -656,7 +656,7 @@ let humanBusy: string | undefined
 
 type ElementInfo = {
   found?: boolean; focused?: boolean; pid?: number; role?: string; subrole?: string; title?: string; description?: string
-  placeholder?: string; value?: string; enabled?: boolean; ancestors?: string[]; defaultButton?: string
+  placeholder?: string; value?: string; text?: string; enabled?: boolean; ancestors?: string[]; defaultButton?: string
 }
 
 function toTarget(info: ElementInfo | undefined): GateTarget | undefined {
@@ -1013,8 +1013,16 @@ let lastObservedPid: number | undefined
 const observeOptionsByPid = new Map<number, ObserveOptions>()
 
 function clearWorkingState(pid?: number) {
+  if (pid !== undefined) {
+    lastObservedPid = pid
+    // Focusing the app that was just observed changes nothing in the document, so its refs
+    // stay valid. Only another app's screen is dropped.
+    if (lastStateId && stateApps.get(lastStateId) === pid) return
+    lastStateId = undefined
+    return
+  }
   lastStateId = undefined
-  lastObservedPid = pid
+  lastObservedPid = undefined
   latestStateByPid.clear()
 }
 
@@ -1245,17 +1253,55 @@ const TYPED_FIELD_ROLES = new Set(["AXTextArea", "AXTextField", "AXComboBox", "A
 const FIELD_VALUE_CAP = 200
 const LANDED_WAITS_MS = [100, 250, 500, 800]
 type FieldRead = { key: string; role: string; value?: string }
-type Landing = { landed: boolean | null; role?: string; reason: "landed" | "not_landed" | "no_focus" | "unreadable_field" | "focus_moved" | "already_present" }
+type Delivery = "unicode" | "keys" | "paste"
+type Landing = {
+  landed: boolean | null; role?: string; delivery?: Delivery
+  reason: "landed" | "not_landed" | "no_focus" | "unreadable_field" | "focus_moved" | "already_present"
+}
+/** Last delivery method that actually landed for a target, so a failing app is not probed again. */
+const deliveryPreference = new Map<string, Delivery>()
+const ASCII_KEYABLE = /^[\x20-\x7E\n\t]+$/
 
 async function readField(pid: number | undefined): Promise<FieldRead | undefined> {
   const info = await bridge.call<ElementInfo>("focused_element", pid ? { pid } : {}).catch(() => undefined)
   if (!info || info.focused === false || !info.role) return undefined
   const secure = info.subrole === "AXSecureTextField"
-  const readable = !secure && TYPED_FIELD_ROLES.has(info.role) && typeof info.value === "string" && info.value.length < FIELD_VALUE_CAP
+  const direct = TYPED_FIELD_ROLES.has(info.role) && typeof info.value === "string" && info.value.length < FIELD_VALUE_CAP
+  // Table cells and composite fields are not text roles; the helper reports their text instead.
+  const subtree = typeof info.text === "string" && info.text.length < FIELD_VALUE_CAP
+  const value = secure ? undefined : direct ? info.value : subtree ? info.text : undefined
   return {
     key: `${info.pid ?? ""}|${info.role}|${(info.ancestors ?? []).join(">")}`,
     role: info.role,
-    ...(readable ? { value: info.value } : {}),
+    ...(value !== undefined ? { value } : {}),
+  }
+}
+
+function deliveryChain(targetKey: string | undefined): Delivery[] {
+  const base: Delivery[] = process.platform === "darwin" ? ["unicode", "keys", "paste"] : ["unicode"]
+  const preferred = targetKey ? deliveryPreference.get(targetKey) : undefined
+  return preferred ? [preferred, ...base.filter((item) => item !== preferred)] : base
+}
+
+/** Only a target that was read and did not change counts as a miss. An unreadable target is reported
+ *  as unknown without trying other methods, so text is never sent twice when the first delivery worked. */
+function retryableLanding(landing: Landing): boolean {
+  return landing.landed === false
+}
+
+/** One way to deliver text. The app's own verification (target text before/after) decides whether
+ *  it worked; the next method is tried only when this one did not land. */
+async function dispatchText(delivery: Delivery, text: string, targetPID: number | undefined): Promise<Record<string, unknown>> {
+  if (delivery === "unicode") return guardedCall<Record<string, unknown>>("type_text", { text, targetPID })
+  if (delivery === "keys") return guardedCall<Record<string, unknown>>("type_text", { text, targetPID, via: "keys" })
+  // Clipboard paste, for apps that ignore both typing paths. Restore the user's clipboard.
+  const previous = await guardedCall<{ text?: string }>("clipboard_read").catch(() => undefined)
+  await guardedCall("clipboard_write", { text })
+  try {
+    return await guardedCall<Record<string, unknown>>("press_key", { key: "cmd+v", ...(targetPID ? { targetPID } : {}) })
+  } finally {
+    await sleep(150)
+    if (typeof previous?.text === "string") await guardedCall("clipboard_write", { text: previous.text }).catch(() => undefined)
   }
 }
 
@@ -1313,17 +1359,22 @@ function typingReport(landings: Landing[], target?: { ref: string; role?: string
   const unknown = landings.flatMap((entry, index) => (entry.landed === null ? [index + 1] : []))
   const roles = [...new Set(landings.map((entry) => entry.role).filter((role): role is string => !!role))]
   const reason = landings.find((entry) => entry.landed === null)?.reason
+  const delivery = landings.map((entry) => entry.delivery)
+  const fellBack = delivery.some((item) => item && item !== "unicode")
   const roleNote = target ? ` in ${target.ref}${target.role ? ` (${target.role})` : ""}` : roles.length ? ` (focused ${roles.join(", ")})` : ""
+  const fallbackNote = fellBack
+    ? ` Delivered with ${[...new Set(delivery.filter((item) => item && item !== "unicode"))].join("/")} after direct typing did not land.`
+    : ""
   const note = lost.length
-    ? `Value ${lost.join(", ")} was not confirmed${roleNote}. Click into the intended field or cell, or pass \`ref\` to target it, then retype and verify the result.`
+    ? `Value ${lost.join(", ")} was not confirmed${roleNote} after trying every delivery method. Click into the intended field or cell, or pass \`ref\` to target it, then retype and verify the result.`
     : unknown.length
       ? reason === "already_present"
         ? `Value ${unknown.join(", ")} was already present before typing${roleNote}. Confirm the result with computer_expect.`
         : reason === "focus_moved"
           ? `Focus moved while checking value ${unknown.join(", ")}; placement could not be verified${roleNote}. Check where focus is, then verify with computer_expect or pass \`ref\`.`
           : `Could not verify where value ${unknown.join(", ")} landed${roleNote}: the target exposed no readable text field. Click into the intended field or cell, or call computer_type with \`ref\` to target and verify one element, then confirm with computer_expect.`
-      : `All typed values are present${roleNote}. Verify the result layout (for example a table with computer_expect table) before finishing.`
-  return { landed, note, ...(target ? { target } : {}) }
+      : `All typed values are present${roleNote}.${fallbackNote} Verify the result layout (for example a table with computer_expect table) before finishing.`
+  return { landed, delivery, note, ...(target ? { target } : {}) }
 }
 /** Press a key in the app right after typing: Return saves a single-line field, Tab moves to the
  *  next table cell or form field. Runs through the same gate; not a separate step. */
@@ -1525,33 +1576,32 @@ server.registerTool(
         const landings: Landing[] = []
         for (const [index, item] of values.entries()) {
           if (index > 0) await pressAfter(between ?? "tab", pid)
-          const typeOnce = async () => guardedCall<Record<string, unknown>>("type_text", { text: item, targetPID })
-          if (target) {
-            const beforeTarget = item ? await readTargetText(target.stateId, target.ref) : undefined
-            last = await typeOnce()
-            let landing: Landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await targetLanded(target.stateId, target.ref, beforeTarget, item)
-            if (landing.landed === false) {
-              const current = await readTargetText(target.stateId, target.ref)
-              if (current !== undefined && current === beforeTarget) {
-                last = await typeOnce()
-                landing = await targetLanded(target.stateId, target.ref, current, item)
-              } else landing = { landed: null, reason: "focus_moved" }
+          const probe = target ? undefined : await readField(fieldPid)
+          const preferenceKey = target
+            ? `${fieldPid ?? ""}|${target.role ?? "target"}`
+            : probe?.key ?? `${fieldPid ?? ""}|focus`
+          let landing: Landing = { landed: null, reason: "unreadable_field" }
+          let delivered: Delivery = "unicode"
+          for (const candidate of deliveryChain(preferenceKey)) {
+            if (candidate === "keys" && !ASCII_KEYABLE.test(item)) continue
+            if (candidate === "paste" && !item) continue
+            delivered = candidate
+            if (target) {
+              const beforeTarget = item ? await readTargetText(target.stateId, target.ref) : undefined
+              last = await dispatchText(candidate, item, targetPID)
+              landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await targetLanded(target.stateId, target.ref, beforeTarget, item)
+            } else {
+              const before = item ? await readField(fieldPid) : undefined
+              last = await dispatchText(candidate, item, targetPID)
+              landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await textLanded(fieldPid, before, item)
             }
-            landings.push(landing)
-            continue
+            // A gate-handled result (the human typed it, or the action was refused) is final.
+            if (last.dryRun || last.typedBy !== undefined || !retryableLanding(landing)) break
           }
-          const before = item ? await readField(fieldPid) : undefined
-          last = await typeOnce()
-          let landing: Landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await textLanded(fieldPid, before, item)
-          if (landing.landed === false) {
-            // Text sent right after a new note, a new table or a focus change is sometimes dropped.
-            // Retry once, only when the field still holds exactly what it held before.
-            if (!targetPID && fieldPid) await bringForward(fieldPid).catch(() => false)
-            const again = await readField(fieldPid)
-            if (again && again.key === before?.key && again.value === before?.value) {
-              last = await typeOnce()
-              landing = await textLanded(fieldPid, again, item)
-            } else landing = { landed: null, role: again?.role, reason: "focus_moved" }
+          landing = { ...landing, delivery: delivered }
+          if (landing.landed === true) {
+            deliveryPreference.set(preferenceKey, delivered)
+            if (deliveryPreference.size > 200) deliveryPreference.delete(deliveryPreference.keys().next().value ?? "")
           }
           landings.push(landing)
         }

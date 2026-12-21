@@ -411,14 +411,55 @@ test("typing check: dropped text is retyped once and then reported as landed", a
   })
 })
 
-test("typing check: text lost twice is reported, never typed a third time", async () => {
+test("typing check: text lost by every delivery is reported once every method was tried", async () => {
   await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "", FAKE_DROP_TYPING: "5" }, async (client) => {
     policy.setTask("flow", "fill the field", "msg-lost")
     await observe(client)
     const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
     assert.deepEqual(typed.landed, [false])
     assert.match(typed.note, /was not confirmed \(focused AXTextField\)/)
-    assert.equal(typedCalls(), 2)
+    // Unicode and key-event typing are both reported through type_text; paste is a key chord.
+    assert.equal(typedCalls(), process.platform === "darwin" ? 2 : 1)
+  })
+})
+
+test("typing falls back to key events when Unicode typing does not land, and remembers it", { skip: process.platform !== "darwin" }, async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "", FAKE_UNICODE_FAIL: "1" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-fallback-keys")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { texts: ["IATA", "ICAO"], between: "tab" } })))
+    assert.deepEqual(typed.landed, [true, true])
+    assert.deepEqual(typed.delivery, ["keys", "keys"])
+    assert.match(typed.note, /Delivered with keys/)
+    const calls = nativeCalls().filter((entry) => entry.method === "type_text")
+    assert.equal(calls[0].params.via, undefined, "direct Unicode typing is tried first")
+    assert.equal(calls[1].params.via, "keys", "the next value starts with the method that worked")
+  })
+})
+
+test("typing falls back to clipboard paste and restores the clipboard", { skip: process.platform !== "darwin" }, async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "", FAKE_UNICODE_FAIL: "1", FAKE_KEYS_FAIL: "1" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-fallback-paste")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "WSSS" } })))
+    assert.deepEqual(typed.landed, [true])
+    assert.deepEqual(typed.delivery, ["paste"])
+    const writes = nativeCalls().filter((entry) => entry.method === "clipboard_write")
+    assert.equal(writes.length, 2, "the value is written, then the previous clipboard is restored")
+    assert.equal(writes[0].params.text, "WSSS")
+    assert.match(writes[1].params.text, /^password: /)
+  })
+})
+
+test("focusing the observed app keeps its refs usable", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "" }, async (client) => {
+    policy.setTask("flow", "edit the window", "msg-focus-refs")
+    await observe(client)
+    const focused = await client.callTool({ name: "computer_focus", arguments: { appName: "TextEdit" } })
+    assert.notEqual(focused.isError, true, body(focused))
+    const click = await client.callTool({ name: "computer_click_ref", arguments: { ref: "e3" } })
+    assert.notEqual(click.isError, true, body(click))
+    assert.doesNotMatch(body(click), /Nothing observed yet/)
   })
 })
 

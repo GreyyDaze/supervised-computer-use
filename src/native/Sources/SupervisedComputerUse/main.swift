@@ -410,8 +410,14 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let text = stringParam(params, "text") else {
             throw CUError.badRequest("type_text requires a `text` string.")
         }
-        typeText(text, targetPID: intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) }))
-        return ["ok": true, "length": text.count]
+        let targetPID = intParam(params, "targetPID").flatMap({ pid_t(exactly: $0) })
+        let via = stringParam(params, "via") ?? "unicode"
+        if via == "keys" {
+            try typeKeyText(text, targetPID: targetPID)
+        } else {
+            typeText(text, targetPID: targetPID)
+        }
+        return ["ok": true, "length": text.count, "via": via]
 
     case "press_key":
         guard let combo = stringParam(params, "key") else {

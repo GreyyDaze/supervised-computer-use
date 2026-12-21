@@ -286,11 +286,11 @@ Set these in the environment your agent starts the server with.
 ### Automated tests
 
 ```bash
-npm test          # 215 tests, all passing
+npm test          # 218 tests, all passing
 npm run typecheck # TypeScript type check
 ```
 
-The tests cover the policy store and lock, safety-check decisions, privacy filtering and secret masking, the installer, macOS permission setup, window management, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end.
+The tests cover the policy store and lock, safety-check decisions, privacy filtering and secret masking, typing verification with automatic delivery fallback, the installer, macOS permission setup, window management, memory poisoning and staleness, budgets, session lifecycle and the MCP server end to end.
 
 ### Full project check
 
