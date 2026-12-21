@@ -97,6 +97,9 @@ func itemWindow(_ params: [String: Any]) -> [String: Any] {
 }
 
 private let textAreaRoles: Set<String> = ["AXTextArea", "AXWebArea", "AXDocument", "AXPDFArea"]
+/// Structured content inside a document (tables, grids, cells) is verified too, so an untitled
+/// note whose body is a table attachment is not reported as empty.
+private let tableContentRoles: Set<String> = ["AXTable", "AXGrid", "AXRow", "AXGridRow", "AXCell", "AXGridCell", "AXStaticText"]
 
 /// Verify exact text in a bound document window via AX without returning or logging its contents.
 /// The window is already bound by ID and token; the title/name is not required (untitled notes).
@@ -105,20 +108,27 @@ func checkDocument(_ window: AXUIElement, name: String?, includes: [String]) thr
     let before = attribute(window, kAXEditedAttribute) as? Bool
     let values = NSMutableString(capacity: 0)
     var visited = 0
-    func visit(_ node: AXUIElement, depth: Int, inTextArea: Bool) {
+    func visit(_ node: AXUIElement, depth: Int, inTextArea: Bool, inTable: Bool) {
         guard depth < 24, visited < 800, values.length < 1_000_000, !isSensitiveAXField(node) else { return }
         visited += 1
         let role = attributeString(node, kAXRoleAttribute) ?? ""
         if ["AXToolbar", "AXSheet", "AXPopover"].contains(role) { return }
-        let isContent = inTextArea || textAreaRoles.contains(role)
-        if isContent, let value = attributeString(node, kAXValueAttribute), !value.isEmpty {
+        if role == "AXOutline" && !inTextArea { return }
+        let isTable = inTable || ["AXTable", "AXGrid"].contains(role)
+        let isContent = inTextArea || textAreaRoles.contains(role) || isTable
+        if isContent, !tableContentRoles.contains(role), let value = attributeString(node, kAXValueAttribute), !value.isEmpty {
             values.append(String(value.prefix(1_000_000 - values.length)))
             values.append("\n")
             return
         }
-        for child in childElements(node) { visit(child, depth: depth + 1, inTextArea: isContent) }
+        if inTable, let value = attributeString(node, kAXValueAttribute), !value.isEmpty {
+            values.append(String(value.prefix(1_000_000 - values.length)))
+            values.append("\n")
+            return
+        }
+        for child in childElements(node) { visit(child, depth: depth + 1, inTextArea: isContent, inTable: isTable) }
     }
-    if !includes.isEmpty { visit(window, depth: 0, inTextArea: false) }
+    if !includes.isEmpty { visit(window, depth: 0, inTextArea: false, inTable: false) }
     guard documentURL(window) == url else {
         throw CUError.selectionChanged("The document changed while it was being verified.")
     }

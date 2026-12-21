@@ -93,7 +93,9 @@ Observations show normal app content — refs, roles, states, control names and 
 
 Screenshots show normal app content; host-terminal windows and `COMPUTER_USE_EXCLUDE_BUNDLES` apps are still painted over so the agent cannot see its own terminal or excluded apps.
 
-Before a task is reported finished, `computer_finish_task` verifies the bound result window's actual content (`includes` and/or exact `table` rows/cells) and saved state. Document verification is bound to the window ID/token, so untitled documents such as a new Notes note work without matching a title.
+Table verification normalizes the table shapes an app may expose through Accessibility (row-major, column-major and duplicated cell/row representations) before comparing, so a correct table is not reported as a mismatch while wrong placement still fails.
+
+Before a task is reported finished, `computer_finish_task` verifies the bound result window's actual content (`includes` and/or exact `table` rows/cells) and saved state. Document verification is bound to the window ID/token, so untitled documents such as a new Notes note work without matching a title. An app-reported unsaved change fails; when the app cannot report save state (autosaved or untitled documents), verified content is accepted.
 
 ## 7. Secret handling
 

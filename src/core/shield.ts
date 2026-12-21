@@ -474,6 +474,7 @@ function descendantRefs(nodes: AXNode[], rootRef: string): string[] {
   return out
 }
 
+/** Cell text: the node's own value/title/description and its descendants' text, de-duplicated. */
 function nodeText(nodes: AXNode[], ref: string): string {
   const byRef = new Map(nodes.map((node) => [node.ref, node]))
   const pieces: string[] = []
@@ -482,45 +483,75 @@ function nodeText(nodes: AXNode[], ref: string): string {
     const node = byRef.get(current)
     if (!node) return
     for (const child of node.children ?? []) visit(child, depth + 1)
-    const value = node.value?.trim()
-    if (value && !pieces.includes(value)) pieces.push(value)
+    for (const raw of [node.value, node.title, node.description]) {
+      const value = raw?.trim()
+      if (value && !pieces.includes(value)) pieces.push(value)
+    }
   }
   visit(ref, 0)
   return pieces.join(" ")
 }
 
-/** Rows and cell values of every table/grid in the accessibility tree, in tree order. */
+const COLUMN_ROLES = new Set(["AXColumn", "AXGridColumn"])
+
+/** Candidate grids (rows of cell text) for every table/grid in the tree. AX exposes a table in
+ *  different shapes: row-major, column-major (rows nested under AXColumn), duplicated rows and
+ *  wrapped cells. Each shape is normalized here so verification has one canonical model. */
 export function tableRows(nodes: AXNode[]): string[][][] {
   const byRef = new Map(nodes.map((node) => [node.ref, node]))
   const parentOf = parents(nodes)
-  const nearestTable = (ref: string): string | undefined => {
+  const nearest = (ref: string, roles: Set<string>): string | undefined => {
     for (let current = parentOf.get(ref); current; current = parentOf.get(current)) {
-      if (TABLE_ROLES.has(byRef.get(current)?.role ?? "")) return current
+      if (roles.has(byRef.get(current)?.role ?? "")) return current
     }
     return undefined
   }
-  const nearestRow = (ref: string): string | undefined => {
-    for (let current = parentOf.get(ref); current; current = parentOf.get(current)) {
-      if (TABLE_ROW_ROLES.has(byRef.get(current)?.role ?? "")) return current
-    }
-    return undefined
-  }
+  const nearestTable = (ref: string) => nearest(ref, TABLE_ROLES)
+  const nearestRow = (ref: string) => nearest(ref, TABLE_ROW_ROLES)
+  const nearestColumn = (ref: string) => nearest(ref, COLUMN_ROLES)
   const tables: string[][][] = []
   for (const table of nodes) {
     if (!TABLE_ROLES.has(table.role)) continue
     const descendants = descendantRefs(nodes, table.ref)
-    const rows: string[][] = []
+    const rowRows: string[][] = []
+    const columns = new Map<string, string[][]>()
     for (const ref of descendants) {
       const node = byRef.get(ref)
       if (!node || !TABLE_ROW_ROLES.has(node.role) || nearestTable(ref) !== table.ref) continue
       const rowDesc = descendantRefs(nodes, ref)
       const cells = rowDesc.filter((id) => TABLE_CELL_ROLES.has(byRef.get(id)?.role ?? "") && nearestRow(id) === ref)
+      const hasText = (id: string) => {
+        const entry = byRef.get(id)
+        return !!(entry?.value?.trim() || entry?.title?.trim() || entry?.description?.trim())
+      }
       const values = cells.length
         ? cells.map((cell) => nodeText(nodes, cell))
-        : rowDesc.filter((id) => nearestRow(id) === ref && !!byRef.get(id)?.value?.trim()).map((id) => nodeText(nodes, id))
-      if (values.length) rows.push(values)
+        : rowDesc.filter((id) => nearestRow(id) === ref && hasText(id)).map((id) => nodeText(nodes, id))
+      if (!values.length) continue
+      const column = nearestColumn(ref)
+      if (column && nearestTable(column) === table.ref) {
+        const list = columns.get(column) ?? []
+        list.push(values)
+        columns.set(column, list)
+      } else {
+        rowRows.push(values)
+      }
     }
-    if (rows.length) tables.push(rows)
+    if (rowRows.length) tables.push(rowRows)
+    // Column-major representation: rows inside each AXColumn are that column's cells. Transpose
+    // them into grid rows when every column has the same height.
+    if (columns.size) {
+      const lists = [...columns.values()]
+      const height = Math.max(...lists.map((list) => list.length))
+      if (height > 0 && lists.every((list) => list.length === height || list.length === 0)) {
+        const grid: string[][] = []
+        for (let row = 0; row < height; row++) {
+          const cells = lists.map((list) => (list[row] ?? [""]).join(" "))
+          grid.push(cells)
+        }
+        tables.push(grid)
+      }
+    }
   }
   return tables
 }
@@ -553,12 +584,19 @@ function rowsMatchFrom(actual: string[][], at: number, wanted: string[][], wante
 }
 
 /** True when any table on the screen has the expected rows and cell text. Duplicate AX
- *  representations of the same cell/row are tolerated, but wrong placement is not. */
+ *  representations of the same cell/row and column-major layouts are tolerated, but wrong
+ *  placement is not. */
 export function tableMatches(nodes: AXNode[], expected: string[][]): boolean {
   const wanted = expected.map((cells) => cells.map(cleanCell))
   return tableRows(nodes).some((rows) =>
     rowsMatchFrom(rows.map((cells) => cells.map(cleanCell)), 0, wanted, 0),
   )
+}
+
+/** True when the tree contains any table/grid structure at all. Verification reports
+ *  "unknown" when the requested structure cannot be read, never a false failure or pass. */
+export function hasTableStructure(nodes: AXNode[]): boolean {
+  return tableRows(nodes).length > 0
 }
 
 // ---------------------------------------------------------------------------

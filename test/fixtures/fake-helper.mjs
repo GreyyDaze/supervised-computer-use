@@ -30,7 +30,10 @@ const menu = json("FAKE_MENU", { menuBar: true, hasUndo: true })
 // FAKE_FIELD_VALUE set: the focused element is a text field holding this value; typing appends.
 // FAKE_DROP_TYPING=n: the next n typed texts are lost, as when an app drops early input.
 let fieldValue = process.env.FAKE_FIELD_VALUE
+let targetValue = process.env.FAKE_TARGET_VALUE
+const targetRef = process.env.FAKE_TARGET_REF
 let typingDrops = Number(process.env.FAKE_DROP_TYPING ?? 0)
+let tablePresent = process.env.FAKE_TABLE_REMOVES_ON_RETURN === "1"
 let armed = false
 let stopped = false
 const status = () => ({ available: true, armed, stopped })
@@ -261,6 +264,7 @@ const handlers = {
         frontmost = apps.find((app) => app.pid === 101)
       }
     }
+    if (process.env.FAKE_TABLE_REMOVES_ON_RETURN === "1" && params.key === "return") tablePresent = false
     if (desktopTodo && receivingPid === 101 && params.key === "cmd+s" && openDocument) documentSaved = true
     if (desktopTodo && receivingPid === reminders.pid && params.key === "return" && reminderDraft) {
       savedReminders.push(reminderDraft)
@@ -301,6 +305,10 @@ const handlers = {
     }
     return { ok: true, ref: params.ref }
   },
+  focus_element: ({ stateId, ref }) => {
+    checkRef(stateId, ref)
+    return { focused: true, ref }
+  },
   edit_text: ({ stateId, ref, anchor, find, replace, expectedMatches }) => {
     checkRef(stateId, ref)
     if (anchor?.name !== openDocument || frontmost.pid !== 101) throw new Error("The named document is no longer focused.")
@@ -330,6 +338,9 @@ const handlers = {
       checkRef(params.stateId, params.ref)
       return { ref: params.ref, text: documentText.slice(0, params.maxChars) }
     }
+    if (targetRef && params.ref === targetRef) {
+      return { ref: params.ref, text: (targetValue ?? "").slice(0, params.maxChars ?? 20000) }
+    }
     return { ref: params.ref, text: `${notesBody}\n${"lorem ".repeat(500)}`.slice(0, params.maxChars ?? 20000) }
   },
   list_windows: ({ includeState, approvedPids, closeOnlyPids }) => ({
@@ -356,7 +367,7 @@ const handlers = {
   },
   document_status: ({ windowId, windowToken, includes }) => {
     if (windowId !== 3 || windowToken !== "token-3") throw new Error("The document window changed.")
-    return { saved: documentSaved, matches: includes.map((term) => documentText.includes(term)) }
+    return { saved: process.env.FAKE_SAVED_UNKNOWN === "1" ? null : documentSaved, matches: includes.map((term) => documentText.includes(term)) }
   },
   window_action: (params) => manageWindow("window_action", params),
   set_window_bounds: (params) => manageWindow("set_window_bounds", params),
@@ -406,6 +417,10 @@ const handlers = {
       if (typingDrops > 0) typingDrops -= 1
       else fieldValue += params.text
     }
+    if (targetValue !== undefined) {
+      if (typingDrops > 0) typingDrops -= 1
+      else targetValue += params.text
+    }
     return { ok: true, length: String(params.text ?? "").length }
   },
 }
@@ -441,6 +456,14 @@ function desktopAppState(params) {
 
 function staticAppState(params) {
   if (params.pid === 102) return { stateId: "state-102", roots: ["n1"], nodes: notesNodes() }
+  const tableNodes = tablePresent
+    ? [
+        { ref: "t1", role: "AXStaticText", value: "IATA" },
+        { ref: "tc1", role: "AXCell", children: ["t1"] },
+        { ref: "tr1", role: "AXRow", children: ["tc1"] },
+        { ref: "tbl", role: "AXTable", children: ["tr1"] },
+      ]
+    : []
   return {
     ...(params.includeScreenshot ? { screenshot: "iVBORw0KGgo=", frame: { frameId: "frame-2", width: 10, height: 10 } } : {}),
     stateId: `state-${params.pid}`,
@@ -448,6 +471,7 @@ function staticAppState(params) {
     nodes:
       params.pid === 101
         ? [
+            ...tableNodes,
             { ref: "e2", role: "AXStaticText", value: "Hello" },
             { ref: "e3", role: "AXButton", title: "OK" },
             { ref: "e4", role: "AXButton", title: "Broken" },
@@ -458,7 +482,7 @@ function staticAppState(params) {
             ...addedRows,
             // FAKE_SWATCHES=1: colour swatches with no name, told apart only by sight.
             ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"].map((ref) => ({ ref, role: "AXButton" })) : []),
-            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...addedRows.map((row) => row.ref), ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"] : [])] },
+            { ref: "e1", role: "AXWindow", title: "Untitled", children: ["e2", "e3", "e4", "e5", "e6", "e8", ...tableNodes.map((node) => node.ref), ...addedRows.map((row) => row.ref), ...(process.env.FAKE_SWATCHES ? ["s1", "s2", "s3", "s4"] : [])] },
           ]
         : [],
   }

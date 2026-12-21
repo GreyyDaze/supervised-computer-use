@@ -24,14 +24,14 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_press` - press a control by its visible name; `open: true` verifies and opens a uniquely named item
 - `computer_click_ref` - click an element by ref from the latest screen
 - `computer_ax_action` - `press`, `set_value` or `confirm` on a ref
-- `computer_type` / `computer_key` / `computer_scroll` - typing (including several values in order), key chords, scrolling
+- `computer_type` / `computer_key` / `computer_scroll` - typing at the current focus or into one element by `ref` (including several values in order), key chords, scrolling. Each typed value reports `landed` (true, false, or null with the next step in `note`). Every action result also reports `focused` and warns when structured content was removed.
 - `computer_scroll_to` - scroll an element's area until a control that is below the visible area is on screen
 - `computer_focus_element` - give an element keyboard focus when it has no clickable geometry
 - `computer_find_text` / `computer_click_text` - OCR text search and click
 - `computer_grid` / `computer_click_cell` - a labeled grid for apps that do not name their controls
 
 **Verify**
-- `computer_expect` - is the expected text on screen (and the forbidden text absent)? Pass `table` for exact row/cell structure.
+- `computer_expect` - is the expected text on screen (and the forbidden text absent)? Pass `ref` to verify one specific element, and `table` for exact row/cell structure. Returns `status` (`verified`, `failed` or `unknown`) and, when not verified, the next step in `note`/`next`. Table checks normalize the different accessibility layouts an app may expose.
 - `computer_diff` - compare two observed states
 - `computer_wait_for_text` / `computer_wait_for_window` - poll until it appears
 
@@ -39,7 +39,7 @@ The server registers all tools by default (`COMPUTER_USE_TOOLS=core` reduces the
 - `computer_open_item` - open a named Finder item in `edit`, `preview` (Quick Look) or `default` mode
 - `computer_read_text` - read one non-secret element's text in chunks
 - `computer_edit_text` - replace exact text inside one editable field
-- `computer_finish_task` - verify the bound document window's content (requires `document` with `windowId` and `includes` or `table`; `name` is optional, so untitled windows work), close task-opened helper windows, leave the result window in front
+- `computer_finish_task` - verify the bound document window's content (requires `document` with `windowId` and `includes` or `table`; `name` is optional, so untitled windows work; an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state), close task-opened helper windows, leave the result window in front
 
 **Windows and screens**
 - `computer_list_windows` / `computer_list_displays` / `computer_list_apps` / `computer_frontmost_app`
@@ -63,7 +63,7 @@ The OpenCode plugin adds `computer_ctl_request_access`, `computer_ctl_status`, `
 - **Approval.** The session permission rule for `computer_use` is raised as a dialog; the plugin then writes the `computer_core_*` allow rule for the session and clears it on release.
 - **Context hook.** Before each model call it updates the task from the user's messages, attaches the desktop skill and safety instructions, hides desktop tools when the screen is not held, and injects recalled memory.
 - **Lifecycle.** It watches session events and releases the screen when a run ends, fails or is interrupted.
-- **Skill.** `src/plugin/skills/supervised-computer-use/SKILL.md` teaches the agent the workflow.
+- **Skill.** `src/plugin/skills/supervised-computer-use/SKILL.md` teaches the agent the workflow. The common action and verification tools (launch, observe, press, click/click_ref, type, key, clipboard, batch, expect, read_text, focus, finish_task) are pinned in Code Mode so the agent does not spend turns searching for them.
 
 ### The TUI
 
@@ -170,7 +170,7 @@ Inside a task, using Code Mode, the agent works like this:
 1. `tools.computer_ctl.request_access({ apps: ["TextEdit"], targets: ["hello.txt"], task: "..." })`
 2. `tools.computer_core.computer_launch_app({ identifier: "TextEdit" })`
 3. `tools.computer_core.computer_press({ name: "New Document" })`, `tools.computer_core.computer_type({ text: "hello" })`
-4. `tools.computer_core.computer_expect({ text: "hello" })`
+4. `tools.computer_core.computer_expect({ text: "hello" })` (add `ref` to verify one specific element, or `table` for exact rows/cells; check `status`)
 5. `tools.computer_ctl.release()`
 
 ## 9. Where things are stored

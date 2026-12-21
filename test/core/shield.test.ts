@@ -194,6 +194,24 @@ test("table check: matches exact rows and cells, rejects values collapsed into o
   assert.equal(shield.tableMatches(table([["IATA"], ["ICAO"]]) as never, [["IATA", "ICAO"]]), false)
 })
 
+test("table check: column-major layouts and title/description cells normalize into one grid", () => {
+  const columnMajor = [
+    { ref: "c1t1", role: "AXStaticText", value: "IATA" },
+    { ref: "c1r1", role: "AXRow", children: ["c1t1"] },
+    { ref: "c1t2", role: "AXStaticText", value: "SIN" },
+    { ref: "c1r2", role: "AXRow", children: ["c1t2"] },
+    { ref: "col1", role: "AXColumn", children: ["c1r1", "c1r2"] },
+    { ref: "c2t1", role: "AXStaticText", description: "ICAO" },
+    { ref: "c2r1", role: "AXRow", children: ["c2t1"] },
+    { ref: "c2t2", role: "AXStaticText", title: "WSSS" },
+    { ref: "c2r2", role: "AXRow", children: ["c2t2"] },
+    { ref: "col2", role: "AXColumn", children: ["c2r1", "c2r2"] },
+    { ref: "tbl", role: "AXTable", children: ["col1", "col2"] },
+  ]
+  assert.equal(shield.tableMatches(columnMajor as never, [["IATA", "ICAO"], ["SIN", "WSSS"]]), true)
+  assert.equal(shield.tableMatches(columnMajor as never, [["SIN", "WSSS"], ["IATA", "ICAO"]]), false, "row placement still matters")
+})
+
 // ---------------------------------------------------------------------------
 // The real server
 // ---------------------------------------------------------------------------

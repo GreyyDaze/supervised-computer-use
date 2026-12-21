@@ -311,8 +311,13 @@ async function setupPlugin(ctx: SetupContext) {
       for (const tool of createTools(ctx as unknown as CtxLike, () => state.enabled, post)) {
         editor.add(tool as never)
       }
-      // Show the usual first actions; OpenCode can find the other schemas on demand.
-      for (const name of ["computer_launch_app", "computer_observe", "computer_press"]) {
+      // Pin the common action and verification tools so the agent does not spend turns searching
+      // for them. OpenCode can still find the remaining schemas on demand.
+      for (const name of [
+        "computer_launch_app", "computer_observe", "computer_press", "computer_click_ref", "computer_click",
+        "computer_type", "computer_key", "computer_clipboard_write", "computer_clipboard_read",
+        "computer_batch", "computer_expect", "computer_read_text", "computer_focus", "computer_finish_task",
+      ]) {
         editor.update(`${SERVER_NAME}_${name}`, (tool) => {
           const codemode = tool.options?.codemode
           if (!codemode) return

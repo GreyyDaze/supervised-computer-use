@@ -308,7 +308,7 @@ test("targeted edits and final verification preserve the SVG and leave Quick Loo
     })
     const unsaved = await finish([id])
     assert.equal(unsaved.isError, true)
-    assert.match(body(unsaved), /did not confirm a saved document/)
+    assert.match(body(unsaved), /reports unsaved changes/)
     const save = await call("computer_key", { key: "cmd+s" })
     assert.notEqual(save.isError, true, body(save))
     const invalid = await finish([id, 1])
@@ -417,7 +417,7 @@ test("typing check: text lost twice is reported, never typed a third time", asyn
     await observe(client)
     const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
     assert.deepEqual(typed.landed, [false])
-    assert.match(typed.note, /was not confirmed in the focused field/)
+    assert.match(typed.note, /was not confirmed \(focused AXTextField\)/)
     assert.equal(typedCalls(), 2)
   })
 })
@@ -427,8 +427,87 @@ test("typing check: text already in the field is not retyped", async () => {
     policy.setTask("flow", "fill the field", "msg-same")
     await observe(client)
     const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
-    assert.equal(typed.landed, undefined)
+    assert.deepEqual(typed.landed, [null])
+    assert.match(typed.note, /already present/)
     assert.equal(typedCalls(), 1)
+  })
+})
+
+test("typing check: an unreadable focus is reported as unknown with the next step", async () => {
+  const onGroup = JSON.stringify({ focused: true, pid: 101, role: "AXGroup", ancestors: ["AXWindow"] })
+  await withServer(["TextEdit"], { FAKE_FOCUSED: onGroup }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-unknown")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { text: "IATA" } })))
+    assert.deepEqual(typed.landed, [null])
+    assert.match(typed.note, /Could not verify where value 1 landed \(focused AXGroup\)/)
+    assert.match(typed.note, /computer_type with `ref`/)
+  })
+})
+
+test("typing with ref targets one element and verifies its own content", async () => {
+  await withServer(["TextEdit"], { FAKE_TARGET_VALUE: "", FAKE_TARGET_REF: "e2" }, async (client) => {
+    policy.setTask("flow", "fill the field", "msg-ref-type")
+    await observe(client)
+    const typed = JSON.parse(body(await client.callTool({ name: "computer_type", arguments: { ref: "e2", text: "SIN" } })))
+    assert.deepEqual(typed.landed, [true])
+    assert.deepEqual(typed.target, { stateId: "state-101", ref: "e2", role: "AXStaticText" })
+    assert.ok(nativeCalls().some(({ method, params }) => method === "focus_element" && params.ref === "e2"))
+    const missing = await client.callTool({ name: "computer_type", arguments: { ref: "e99", text: "X" } })
+    assert.equal(missing.isError, true)
+    assert.match(body(missing), /not in the latest screen/)
+  })
+})
+
+test("computer_expect verifies one target by ref and reports unknown when structure cannot be read", async () => {
+  await withServer(["TextEdit"], {}, async (client) => {
+    policy.setTask("flow", "check the screen", "msg-expect-ref")
+    await observe(client)
+    const scoped = JSON.parse(body(await client.callTool({ name: "computer_expect", arguments: { ref: "e2", text: "Hello" } })))
+    assert.equal(scoped.ok, true)
+    assert.equal(scoped.status, "verified")
+    assert.equal(scoped.ref, "e2")
+    const outside = JSON.parse(body(await client.callTool({ name: "computer_expect", arguments: { ref: "e2", text: "OK" } })))
+    assert.equal(outside.ok, false, "text outside the addressed element is not verified")
+    assert.equal(outside.status, "failed")
+    const unknownRef = JSON.parse(body(await client.callTool({ name: "computer_expect", arguments: { ref: "e99", text: "Hello" } })))
+    assert.equal(unknownRef.ok, false)
+    assert.equal(unknownRef.status, "unknown")
+    assert.match(unknownRef.next, /computer_observe/)
+    const noStructure = JSON.parse(body(await client.callTool({ name: "computer_expect", arguments: { table: [["IATA", "ICAO"]] } })))
+    assert.equal(noStructure.ok, false)
+    assert.equal(noStructure.status, "unknown")
+    assert.match(noStructure.next, /computer_observe maxDepth|verify each cell/)
+  })
+})
+
+test("action results report where focus is and warn when structured content is removed", async () => {
+  await withServer(["TextEdit"], { FAKE_FIELD_VALUE: "x", FAKE_TABLE_REMOVES_ON_RETURN: "1" }, async (client) => {
+    policy.setTask("flow", "edit the window", "msg-evidence")
+    await observe(client)
+    const removed = JSON.parse(body(await client.callTool({ name: "computer_key", arguments: { key: "return" } })))
+    assert.equal(removed.focused.role, "AXTextField")
+    assert.equal(removed.focused.editable, true)
+    assert.match(removed.warning, /removed structured content/)
+    assert.match(removed.warning, /AXTable/)
+  })
+})
+
+test("finish_task accepts verified content when the app cannot report save state", async () => {
+  setFinder({})
+  await withServer(["Finder", "TextEdit"], { ...desktopEnv, FAKE_SAVED_UNKNOWN: "1" }, async (client) => {
+    policy.setTask("flow", desktopRequest, "msg-saved-unknown")
+    await showDesktop(client)
+    const opened = await openTodo(client)
+    const id = JSON.parse(body(opened)).window.windowId
+    const done = await client.callTool({ name: "computer_finish_task", arguments: {
+      windowId: id,
+      document: { windowId: id, includes: ["Water the plants"] },
+    } })
+    assert.notEqual(done.isError, true, body(done))
+    const receipt = JSON.parse(body(done))
+    assert.equal(receipt.verified, true)
+    assert.equal(receipt.document.saved, null)
   })
 })
 

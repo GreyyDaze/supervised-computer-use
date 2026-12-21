@@ -64,6 +64,7 @@ import {
   shieldOcr,
   shieldResult,
   shieldWindowTitle,
+  hasTableStructure,
   skeletonNodes,
   tableMatches,
   taskScope,
@@ -1208,13 +1209,27 @@ async function withChanges(result: unknown, params: Record<string, unknown>) {
     const screen = before
       ? {
           stateId: after.stateId,
-          note: "This is the new screen: do not call computer_observe to check. Use these refs next (stateId is optional). Check the result with computer_expect (text or table).",
+          note: "This is the new screen: do not call computer_observe to check. Use these refs next (stateId is optional). Check the result with computer_expect (text, table, or a target ref).",
           added: cap(diff.added.map((node) => line(node, true))),
           removed: cap(diff.removed.map((node) => line(node, false))),
           ...(diff.added.length || diff.removed.length ? {} : { changed: "nothing visible" }),
         }
       : { stateId: after.stateId, note: "This is the new screen: do not call computer_observe to check. Use these refs next.", tree: after.tree }
-    return withBudget({ ...base, screen })
+    // Action evidence: where focus went, and whether structured content disappeared.
+    const focusInfo = await bridge.call<ElementInfo>("focused_element", pid ? { pid } : {}).catch(() => undefined)
+    const focused = focusInfo && focusInfo.focused !== false && focusInfo.role
+      ? {
+          role: focusInfo.role,
+          ...(focusInfo.title ? { title: focusInfo.title.slice(0, 80) } : {}),
+          ...(TYPED_FIELD_ROLES.has(focusInfo.role) && focusInfo.subrole !== "AXSecureTextField" ? { editable: true } : {}),
+        }
+      : undefined
+    const structuredRoles = new Set(["AXTable", "AXGrid", "AXRow", "AXGridRow", "AXCell", "AXGridCell", "AXTextArea"])
+    const removedStructure = before ? diff.removed.filter((node) => structuredRoles.has(node.role)) : []
+    const warning = removedStructure.length
+      ? `This action removed structured content (${[...new Set(removedStructure.map((node) => node.role))].join(", ")}). If that was not intended, undo it at once (for example cmd+z) and verify the undo.`
+      : undefined
+    return withBudget({ ...base, screen, ...(focused ? { focused } : {}), ...(warning ? { warning } : {}) })
   } catch {
     return withBudget(base)
   }
@@ -1226,44 +1241,86 @@ const TYPED_FIELD_ROLES = new Set(["AXTextArea", "AXTextField", "AXComboBox", "A
 /** The helper returns at most 200 characters of a value; longer fields cannot be compared. */
 const FIELD_VALUE_CAP = 200
 const LANDED_WAITS_MS = [100, 250, 500, 800]
-type FieldRead = { key: string; value: string }
+type FieldRead = { key: string; role: string; value?: string }
+type Landing = { landed: boolean | null; role?: string; reason: "landed" | "not_landed" | "no_focus" | "unreadable_field" | "focus_moved" | "already_present" }
 
 async function readField(pid: number | undefined): Promise<FieldRead | undefined> {
   const info = await bridge.call<ElementInfo>("focused_element", pid ? { pid } : {}).catch(() => undefined)
-  if (!info || info.focused === false || !info.role || !TYPED_FIELD_ROLES.has(info.role)) return undefined
-  if (info.subrole === "AXSecureTextField" || typeof info.value !== "string" || info.value.length >= FIELD_VALUE_CAP) return undefined
-  return { key: `${info.pid ?? ""}|${info.role}|${(info.ancestors ?? []).join(">")}`, value: info.value }
+  if (!info || info.focused === false || !info.role) return undefined
+  const secure = info.subrole === "AXSecureTextField"
+  const readable = !secure && TYPED_FIELD_ROLES.has(info.role) && typeof info.value === "string" && info.value.length < FIELD_VALUE_CAP
+  return {
+    key: `${info.pid ?? ""}|${info.role}|${(info.ancestors ?? []).join(">")}`,
+    role: info.role,
+    ...(readable ? { value: info.value } : {}),
+  }
 }
 
-/** true: the focused field now contains the typed value. false: it does not. undefined: cannot tell
- *  (unreadable, focus moved, or the field already held the typed text before the call). */
-async function textLanded(pid: number | undefined, before: FieldRead | undefined, typed: string): Promise<boolean | undefined> {
-  if (!before || loadPolicy().dryRun) return undefined
+/** true: the focused field now contains the typed value. false: it does not. null: cannot tell
+ *  (no readable text field, focus moved, or the field already held the typed text). */
+async function textLanded(pid: number | undefined, before: FieldRead | undefined, typed: string): Promise<Landing> {
+  if (loadPolicy().dryRun) return { landed: null, reason: "unreadable_field" }
+  if (!before) return { landed: null, reason: "no_focus" }
+  if (before.value === undefined) return { landed: null, role: before.role, reason: "unreadable_field" }
   const text = typed.normalize("NFC")
   for (const wait of LANDED_WAITS_MS) {
     await sleep(wait)
     const after = await readField(pid)
-    if (!after || after.key !== before.key) return undefined
+    if (!after || after.key !== before.key) return { landed: null, role: before.role, reason: "focus_moved" }
+    if (after.value === undefined) return { landed: null, role: after.role, reason: "unreadable_field" }
     if (after.value === before.value) {
-      if (before.value.normalize("NFC").includes(text)) return undefined
+      if (before.value.normalize("NFC").includes(text)) return { landed: null, role: before.role, reason: "already_present" }
       continue
     }
-    return after.value.normalize("NFC").includes(text)
+    const hit = after.value.normalize("NFC").includes(text)
+    return { landed: hit, role: after.role, reason: hit ? "landed" : "not_landed" }
   }
-  return false
+  return { landed: false, role: before.role, reason: "not_landed" }
 }
 
-function typingReport(landed: Array<boolean | null>): Record<string, unknown> {
-  if (landed.every((value) => value === null)) return {}
-  const lost = landed.flatMap((value, index) => (value === false ? [index + 1] : []))
-  return {
-    landed,
-    note: lost.length
-      ? `Value ${lost.join(", ")} was not confirmed in the focused field. Click into the intended field or cell and retype it; then verify the result.`
-      : landed.every((value) => value === true)
-        ? "All typed values are present in the focused field. Verify the result layout (for example a table with computer_expect table) before finishing."
-        : "Typing could not be checked for some values (null).",
+/** Read one addressed element's text (through the raw tree only; never returned to the model here). */
+async function readTargetText(stateId: string, ref: string): Promise<string | undefined> {
+  try {
+    const result = await guardedCall<{ text?: string }>("element_text", { stateId, ref, maxChars: FIELD_VALUE_CAP })
+    return typeof result.text === "string" ? result.text : undefined
+  } catch {
+    return undefined
   }
+}
+
+/** Target-addressed typing check: whether the addressed element itself contains the typed text. */
+async function targetLanded(stateId: string, ref: string, before: string | undefined, typed: string): Promise<Landing> {
+  if (before === undefined) return { landed: null, reason: "unreadable_field" }
+  const text = typed.normalize("NFC")
+  if (before.normalize("NFC").includes(text)) return { landed: null, reason: "already_present" }
+  for (const wait of LANDED_WAITS_MS) {
+    await sleep(wait)
+    const after = await readTargetText(stateId, ref)
+    if (after === undefined) return { landed: null, reason: "unreadable_field" }
+    if (after === before) continue
+    const hit = after.normalize("NFC").includes(text)
+    return { landed: hit, reason: hit ? "landed" : "not_landed" }
+  }
+  return { landed: false, reason: "not_landed" }
+}
+
+function typingReport(landings: Landing[], target?: { ref: string; role?: string }): Record<string, unknown> {
+  const landed = landings.map((entry) => entry.landed)
+  const lost = landings.flatMap((entry, index) => (entry.landed === false ? [index + 1] : []))
+  const unknown = landings.flatMap((entry, index) => (entry.landed === null ? [index + 1] : []))
+  const roles = [...new Set(landings.map((entry) => entry.role).filter((role): role is string => !!role))]
+  const reason = landings.find((entry) => entry.landed === null)?.reason
+  const roleNote = target ? ` in ${target.ref}${target.role ? ` (${target.role})` : ""}` : roles.length ? ` (focused ${roles.join(", ")})` : ""
+  const note = lost.length
+    ? `Value ${lost.join(", ")} was not confirmed${roleNote}. Click into the intended field or cell, or pass \`ref\` to target it, then retype and verify the result.`
+    : unknown.length
+      ? reason === "already_present"
+        ? `Value ${unknown.join(", ")} was already present before typing${roleNote}. Confirm the result with computer_expect.`
+        : reason === "focus_moved"
+          ? `Focus moved while checking value ${unknown.join(", ")}; placement could not be verified${roleNote}. Check where focus is, then verify with computer_expect or pass \`ref\`.`
+          : `Could not verify where value ${unknown.join(", ")} landed${roleNote}: the target exposed no readable text field. Click into the intended field or cell, or call computer_type with \`ref\` to target and verify one element, then confirm with computer_expect.`
+      : `All typed values are present${roleNote}. Verify the result layout (for example a table with computer_expect table) before finishing.`
+  return { landed, note, ...(target ? { target } : {}) }
 }
 /** Press a key in the app right after typing: Return saves a single-line field, Tab moves to the
  *  next table cell or form field. Runs through the same gate; not a separate step. */
@@ -1415,20 +1472,23 @@ server.registerTool(
   "computer_type",
   {
     description:
-      "Type Unicode text at the current focus. To fill several cells or fields in order (a table, a form, a list of items), pass `texts` and the key pressed between them (`between`, default tab): one call fills them all.",
+      "Type Unicode text at the current focus, or into one element by `ref`. To fill several cells or fields in order (a table, a form, a list of items), pass `texts` and the key pressed between them (`between`, default tab). Returns `landed` per value (true verified, false not confirmed, null could not be verified) with a note giving the next step.",
     inputSchema: {
       text: z.string().optional(),
       texts: z.array(z.string()).optional().describe("Several values typed in order, with the `between` key pressed between them."),
       between: z.string().optional().describe("Key between values in `texts`: tab (default) for cells and fields, return for list items."),
+      stateId: z.string().optional().describe("Screen id for `ref`; leave out to use the latest screen."),
+      ref: z.string().optional().describe("Element to type into, from the latest screen. It is focused first and its own text is verified. Use with a single `text`."),
       targetPID: z.number().int().optional().describe("Type into this process without changing focus."),
       submit: z.boolean().optional().describe(SUBMIT_HELP),
       then: z.string().optional().describe(THEN_HELP),
     },
   },
-  async ({ text: single, texts, between, targetPID, submit, then }) => {
+  async ({ text: single, texts, between, stateId: givenState, ref: targetRef, targetPID, submit, then }) => {
     try {
       const values = texts?.length ? texts : single !== undefined ? [single] : []
       if (!values.length) throw new Error("Pass `text`, or `texts` for several values.")
+      if (targetRef && values.length > 1) throw new Error("`ref` types into one element. Pass a single `text`; use `texts` with `between` to move across elements.")
       const shortcut = values.find((item) => /\b(cmd|command|ctrl|control|option|alt|shift)\s*\+/i.test(item))
       if (shortcut)
         throw new Error(
@@ -1440,29 +1500,59 @@ server.registerTool(
       const pid = targetPID ?? stateOwner({})
       // The app whose focused field the typing check reads (never used to route keys).
       const fieldPid = pid ?? lastObservedPid
+      let target: { stateId: string; ref: string; role?: string } | undefined
+      if (targetRef) {
+        const stateId = givenState ?? lastStateId
+        const info = stateId ? stateRefs.get(stateId)?.get(targetRef) : undefined
+        if (!stateId || !info) return failure(`Ref ${targetRef} is not in the latest screen. Call computer_observe for fresh refs, then retry.`)
+        target = { stateId, ref: targetRef, role: info.role }
+        // Focus the addressed element first: keyboard focus where the app supports it, else a real click.
+        let focused = false
+        try {
+          const result = await guardedCall<{ focused?: boolean }>("focus_element", { stateId, ref: targetRef })
+          focused = result.focused !== false
+        } catch {
+          focused = false
+        }
+        if (!focused) await guardedCall("click_ref", { stateId, ref: targetRef, ...(pid ? { targetPID: pid } : {}) })
+      }
       // One step for the whole list; every value and key still passes the gate and the item rule.
       const result = await asOneStep(async () => {
         let last: Record<string, unknown> = {}
-        const landed: Array<boolean | null> = []
+        const landings: Landing[] = []
         for (const [index, item] of values.entries()) {
           if (index > 0) await pressAfter(between ?? "tab", pid)
           const typeOnce = async () => guardedCall<Record<string, unknown>>("type_text", { text: item, targetPID })
+          if (target) {
+            const beforeTarget = item ? await readTargetText(target.stateId, target.ref) : undefined
+            last = await typeOnce()
+            let landing: Landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await targetLanded(target.stateId, target.ref, beforeTarget, item)
+            if (landing.landed === false) {
+              const current = await readTargetText(target.stateId, target.ref)
+              if (current !== undefined && current === beforeTarget) {
+                last = await typeOnce()
+                landing = await targetLanded(target.stateId, target.ref, current, item)
+              } else landing = { landed: null, reason: "focus_moved" }
+            }
+            landings.push(landing)
+            continue
+          }
           const before = item ? await readField(fieldPid) : undefined
           last = await typeOnce()
-          let reached = last.dryRun ? undefined : await textLanded(fieldPid, before, item)
-          if (reached === false) {
+          let landing: Landing = last.dryRun ? { landed: null, reason: "unreadable_field" } : await textLanded(fieldPid, before, item)
+          if (landing.landed === false) {
             // Text sent right after a new note, a new table or a focus change is sometimes dropped.
             // Retry once, only when the field still holds exactly what it held before.
             if (!targetPID && fieldPid) await bringForward(fieldPid).catch(() => false)
             const again = await readField(fieldPid)
-            if (again && again.key === before?.key && again.value === before.value) {
+            if (again && again.key === before?.key && again.value === before?.value) {
               last = await typeOnce()
-              reached = await textLanded(fieldPid, again, item)
-            } else reached = undefined
+              landing = await textLanded(fieldPid, again, item)
+            } else landing = { landed: null, role: again?.role, reason: "focus_moved" }
           }
-          landed.push(reached ?? null)
+          landings.push(landing)
         }
-        return { ...last, typed: values.length, ...typingReport(landed) }
+        return { ...last, typed: values.length, ...typingReport(landings, target) }
       })
       const key = then ?? (submit ? "return" : undefined)
       if (key) {
@@ -1691,29 +1781,84 @@ server.registerTool(
   },
 )
 
+/** Refs in the subtree rooted at `root` (inside the given snapshot nodes). */
+function subtreeRefs(nodes: Array<{ ref?: string; children?: string[] }>, root: string): Set<string> {
+  const byRef = new Map(nodes
+    .filter((node): node is { ref: string; children?: string[] } => typeof node.ref === "string")
+    .map((node) => [node.ref, node]))
+  const out = new Set<string>()
+  const visit = (ref: string, depth: number) => {
+    if (depth > 60 || out.has(ref)) return
+    out.add(ref)
+    for (const child of byRef.get(ref)?.children ?? []) visit(child, depth + 1)
+  }
+  if (byRef.has(root)) visit(root, 0)
+  return out
+}
+
 server.registerTool(
   "computer_expect",
   {
     description:
       "Check the screen for expected (or forbidden) text, and optionally for an exact table structure. " +
       "Pass `table` as rows of cell values (for example [[\"IATA\",\"ICAO\"],[\"SIN\",\"WSSS\"]]). " +
+      "Pass `ref` to verify one specific element instead of the whole screen. " +
+      "Returns `status`: verified, failed, or unknown (placement or structure could not be read; the note gives the next step). " +
       "Use after actions to verify success; never report a task done unless this passed. Without stateId it checks the latest observation (actions report a fresh one).",
     inputSchema: {
       stateId: z.string().optional().describe("Defaults to the latest observation."),
+      ref: z.string().optional().describe("Verify only this element's subtree (from the latest screen)."),
       text: z.string().optional(),
       notText: z.string().optional(),
       table: z.array(z.array(z.string())).optional().describe("Exact rows and cell text to verify in a table or grid."),
     },
   },
-  async ({ stateId: given, text: expected, notText, table }) => {
+  async ({ stateId: given, ref, text: expected, notText, table }) => {
     const stateId = given ?? lastStateId
     const snapshot = stateId ? snapshots.get(stateId) : undefined
     if (!stateId || !snapshot) return failure("Nothing observed yet. Call computer_observe first.")
-    const contains = (needle: string) => snapshot.viewText.toLowerCase().includes(needle.toLowerCase())
+    if (ref && !snapshot.view.some((node) => node.ref === ref) && !snapshot.nodes.some((node) => node.ref === ref)) {
+      return text({
+        ok: false, status: "unknown", ref, stateId,
+        hasExpected: false, hasForbidden: false, tableMatched: table ? false : true,
+        note: `Ref ${ref} is not in this screen, so the target could not be verified.`,
+        next: "Call computer_observe for fresh refs, then repeat computer_expect with the new ref.",
+      })
+    }
+    const refs = ref ? subtreeRefs(snapshot.nodes, ref) : undefined
+    const scopedView = refs ? snapshot.view.filter((node) => refs.has(node.ref)) : snapshot.view
+    const scopedNodes = refs ? snapshot.nodes.filter((node) => refs.has(node.ref)) : snapshot.nodes
+    const scopedText = ref ? scopedView.flatMap((node) => [node.title ?? "", node.value ?? ""]).join("\n") : snapshot.viewText
+    const contains = (needle: string) => scopedText.toLowerCase().includes(needle.toLowerCase())
     const hasExpected = expected ? contains(expected) : true
     const hasForbidden = notText ? contains(notText) : false
-    const tableMatched = table ? tableMatches(snapshot.nodes, table) : true
+    const tableMatched = table ? tableMatches(scopedNodes, table) : true
+    const structureUnreadable = !!table && !tableMatched && !hasTableStructure(scopedNodes)
+    const targetUnreadable = !!ref && !!expected && !hasExpected && !scopedText.trim()
     const ok = hasExpected && !hasForbidden && tableMatched
+    const status = ok ? "verified" : structureUnreadable || targetUnreadable ? "unknown" : "failed"
+    const note = ok
+      ? undefined
+      : targetUnreadable
+        ? "The target element exposed no readable text, so its content could not be verified."
+        : structureUnreadable
+          ? "No table or grid structure could be read here, so cell placement could not be verified."
+          : !hasExpected
+            ? "The expected text was not found on the target."
+            : hasForbidden
+              ? "The forbidden text is present on the target."
+              : "The table rows or cell placement did not match the expected layout."
+    const next = ok
+      ? undefined
+      : targetUnreadable
+        ? `Call computer_read_text on ${ref} or observe again, then verify the intended element.`
+        : structureUnreadable
+          ? "Observe the app again with more depth (computer_observe maxDepth 14) or verify each cell with computer_expect({ text, ref })."
+          : !hasExpected
+            ? "Observe the target again and retry the step or undo it, then verify again."
+            : hasForbidden
+              ? "Undo the change at once and verify the undo."
+              : "Check the cells with computer_observe or verify each cell by ref, and fix the layout."
     const evidenceID = randomUUID()
     if (ok) {
       auditCore({
@@ -1723,6 +1868,7 @@ server.registerTool(
           verifier: table ? "expect_table" : "expect",
           app: currentApp(),
           expectedText: expected,
+          ref,
           action: lastAction,
           choice: lastAction
             ? {
@@ -1741,7 +1887,7 @@ server.registerTool(
         reason: "expect_failed",
       })
     }
-    return text({ ok, hasExpected, hasForbidden, tableMatched, stateId, evidenceID: ok ? evidenceID : undefined })
+    return text({ ok, status, ...(ref ? { ref } : {}), hasExpected, hasForbidden, tableMatched, stateId, evidenceID: ok ? evidenceID : undefined, ...(note ? { note } : {}), ...(next ? { next } : {}) })
   },
 )
 
@@ -2403,7 +2549,7 @@ const documentCheck = z.strictObject({
   name: z.string().min(1).optional().describe("Optional document name for the receipt; verification is bound to windowId."),
   includes: z.array(z.string().min(1).max(2000)).max(12).default([]).describe("Exact text to verify in the document."),
   table: z.array(z.array(z.string())).optional().describe("Exact table rows and cell text to verify in the document."),
-  requireSaved: z.boolean().default(true).describe("Require the app to confirm the document is saved."),
+  requireSaved: z.boolean().default(true).describe("Require the app to report the document as saved. If the app cannot report save state (for example an autosaved or untitled document), verified content is accepted."),
 }).refine(({ includes, table }) => includes.length > 0 || !!table?.length, {
   message: "Provide includes or table so the result content is actually verified.",
 })
@@ -2428,7 +2574,9 @@ async function verifyDocument(document: z.output<typeof documentCheck>, policy: 
     requireCurrentTask(policy)
     tableMatched = tableMatches((state.nodes ?? []) as never, document.table)
   }
-  const verified = textMatched && tableMatched && (!document.requireSaved || result.saved === true)
+  // An explicit unsaved state fails; an app that cannot report save state (null) does not
+  // block verified content, because untitled and autosaved documents never report "saved".
+  const verified = textMatched && tableMatched && (!document.requireSaved || result.saved !== false)
   auditCore({ kind: "document_verification", windowId: document.windowId, saved: result.saved, textMatched, tableMatched, verified, sessionID: policy.sessionID })
   return { ...(document.name ? { name: document.name } : {}), saved: result.saved, textMatched, tableMatched, verified }
 }
@@ -2476,7 +2624,7 @@ if (process.platform === "darwin") server.registerTool("computer_finish_task", {
         return { ...withBudget({ verified: false, document: checked,
           message: !checked.textMatched ? "The expected text was not verified in the named document."
             : !checked.tableMatched ? "The table layout or cell contents were not verified in the named document."
-              : "The app did not confirm a saved document. Save it, or verify the contents by reopening it." }), isError: true }
+              : "The app reports unsaved changes in the document. Save it in the app, then verify again." }), isError: true }
       }
       const liveIds = cleanup.length ? await knownWindowIds() : undefined
       for (const { id, expectedWindow } of cleanup) {

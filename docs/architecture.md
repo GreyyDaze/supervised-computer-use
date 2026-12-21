@@ -57,7 +57,7 @@ The MCP server the agent talks to. It exposes the `computer_*` tools and owns ev
 | `bridge.ts` | Speaks the line-based JSON protocol to one long-lived helper process, matches replies to requests, handles timeouts and crashes |
 | `security.ts` | The policy the server enforces: approved apps, the access table, which methods need approval, the pure `decide()` function, audit writing, safe output paths |
 | `gate.ts` | The safety check's pure decision: never / secret / commit-point rules, modes, and the human dialog |
-| `shield.ts` | What the model may see: task scope, item labels, secret masking, table checks, result filtering |
+| `shield.ts` | What the model may see: task scope, item labels, secret masking, content normalization and table checks, result filtering |
 | `accessibility-index.ts` | Turns one AX tree into per-ref facts (role, text, ancestors, flags) |
 | `screen-state.ts` | The agent-facing tree format, snapshots and diffs |
 | `session-lifecycle.ts` | Arm the Esc stop, hide other apps, restore on release |
@@ -108,7 +108,7 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 6. **Task re-check.** The task must not have changed while dialogs were open.
 7. **Execution.** The helper performs the operation (or the dry-run logs it).
 8. **Observation.** The screen is read again, the result is filtered, and the action is added to the audit log.
-9. **Verification and reporting.** Tools like `computer_expect` compare what the model saw with expected text and optional exact table rows/cells; `computer_finish_task` verifies the bound document window's content and saved state. Memory is written only from verified evidence. Observations include a one-line summary of item and element counts.
+9. **Verification and reporting.** Every action result reports what changed (`screen`), where focus went (`focused`), and warns when structured content was removed. Tools like `computer_expect` compare what the model saw with expected text, a specific target `ref`, or optional exact table rows/cells; table structures are normalized from the different accessibility layouts an app may expose before comparison. Verification returns a status (`verified`, `failed`, or `unknown`) and gives the next step when the target or structure cannot be read. `computer_finish_task` verifies the bound document window's content and save state: an app-reported unsaved change fails, while verified content is accepted when the app cannot report save state (for example an untitled or autosaved document). Memory is written only from verified evidence. Observations include a one-line summary of item and element counts.
 10. **Release.** The agent calls `computer_ctl_release`; the session lock is freed and apps hidden by this session are restored.
 
 ## 4. TypeScript ↔ Swift communication
@@ -126,7 +126,7 @@ One protocol, several implementations. macOS uses the Swift helper for the full 
 - **Fail closed.** Unknown settings page, unverifiable window or selection, missing content verification: refuse, never guess.
 - **One enforcement point per concern.** Every tool result passes the secret filter; every native call passes the pipeline; every input passes the safety check.
 - **Bind to live objects, not names.** Refs belong to a screen state; coordinates belong to a frame; windows belong to a bound token. A changed screen invalidates old plans.
-- **Verify, don't trust return codes.** Actions must produce the expected observable change before they count as done.
+- **Verify, don't trust return codes.** Actions must produce the expected observable change before they count as done. Verification is target-addressed and honest about uncertainty: when placement or structure cannot be read it reports `unknown` with the next step instead of a false pass or a misleading failure.
 - **Secrets hidden, content visible.** Normal app content is shown so the agent can act and verify its own work; secrets and password fields are masked.
 - **One protocol, several backends.** The agent-facing server is platform-independent; only the desktop layer changes.
 - **File-based shared state.** Separate processes can coordinate without a daemon, and a crashed session is detected and cleaned up.
