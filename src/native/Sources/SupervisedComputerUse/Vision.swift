@@ -72,7 +72,6 @@ func redactedBitmap(
     _ image: CGImage,
     width: Int,
     height: Int,
-    keep: [CGRect] = [],
     hide: [CGRect] = [],
     extra: ((NSGraphicsContext) -> Void)? = nil
 ) throws -> NSBitmapImageRep {
@@ -95,7 +94,6 @@ func redactedBitmap(
         let pad = max(2, box.height * h * 0.15)
         NSRect(x: box.minX * w - pad, y: box.minY * h - pad, width: box.width * w + pad * 2, height: box.height * h + pad * 2).fill()
     }
-    _ = keep
     for box in hide { blackOut(box) }
     extra?(context)
     return bitmap

@@ -593,8 +593,7 @@ async function guardedCallInner<T>(
       const { expectedItem: _untrusted, ...verifiedParams } = params
       nativeParams = expected ? { ...verifiedParams, expectedItem: expected } : verifiedParams
     }
-    const capture = method === "capture_display" || method === "capture_window" || method === "get_app_state" && params.includeScreenshot === true
-    const result = capture ? await captureWithTextPolicy<T>(method, nativeParams, policy) : await bridge.call<T>(method, nativeParams)
+    const result = await bridge.call<T>(method, nativeParams)
     if (method === "get_app_state" && params.scratch !== true) {
       const stateId = (result as { stateId?: unknown }).stateId
       const pid = pidParam(params, "pid")
@@ -637,15 +636,6 @@ async function guardedCallInner<T>(
     auditCore({ kind: "error", method, message: error instanceof Error ? error.message : String(error) })
     throw error
   }
-}
-
-async function captureWithTextPolicy<T>(method: string, params: Record<string, unknown>, _policy: Policy): Promise<T> {
-  // Screenshots show normal app content; excluded host windows are still masked by the helper.
-  const { screenshotTextScope: _ignored, ...nativeParams } = params
-  const { screenshotTextCandidates: _ignoredCandidates, ...result } = await bridge.call<{
-    screenshotTextCandidates?: unknown; frame?: { frameId: string }; screenshot?: string
-  }>(method, nativeParams)
-  return result as T
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,7 +994,6 @@ type Observed = {
   findings: ReturnType<typeof scanText>
   view: TreeNode[]
   screenshot?: string
-  screenshotTextNotice?: string
   frame?: Record<string, unknown>
 }
 /** The latest observation of each app and the depth it used, for the change report after actions. */
@@ -1078,7 +1067,6 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
     roots: string[]
     focusedRoot?: string
     screenshot?: string
-    screenshotTextNotice?: string
     frame?: Record<string, unknown>
   }>("get_app_state", { pid, ...options, includeScreenshot })
   const result = includeScreenshot ? await modelScreenshot.run(true, getState) : await getState()
@@ -1122,7 +1110,7 @@ async function observeApp(pid: number, appName: string | undefined, options: Obs
   lastObservedPid = pid
   observeOptionsByPid.set(pid, { maxDepth: options.maxDepth, maxNodes: options.maxNodes })
   return { stateId: result.stateId, frontmost, tree, summary, findings, view, screenshot: result.screenshot,
-    screenshotTextNotice: result.screenshotTextNotice, frame: result.frame }
+    frame: result.frame }
 }
 
 server.registerTool(
@@ -1164,7 +1152,7 @@ server.registerTool(
       ]
       if (observed.screenshot) {
         content.push({ type: "image", data: observed.screenshot, mimeType: "image/png" })
-        content.push({ type: "text", text: `frame: ${JSON.stringify(observed.frame)}${observed.screenshotTextNotice ? `\n${observed.screenshotTextNotice}` : ""}` })
+        content.push({ type: "text", text: `frame: ${JSON.stringify(observed.frame)}` })
       }
       return { content }
     } catch (error) {
@@ -1396,12 +1384,12 @@ server.registerTool(
   async ({ maxDimension, displayId, scanForInjection }) => {
     try {
       const result = await modelScreenshot.run(true, () => guardedCall<{
-        screenshot: string; frame: { frameId: string } & Record<string, unknown>; screenshotTextNotice?: string
+        screenshot: string; frame: { frameId: string } & Record<string, unknown>
       }>(
         "capture_display",
         { maxDimension, displayId },
       ))
-      let warning = result.screenshotTextNotice ?? ""
+      let warning = ""
       if (scanForInjection) {
         const ocr = await guardedCall<{ text: string[] }>("ocr", { frameId: result.frame.frameId })
         const app = currentApp()
@@ -2073,14 +2061,14 @@ server.registerTool(
   async ({ windowId, maxDimension }) => {
     try {
       const result = await modelScreenshot.run(true, () => guardedCall<{
-        screenshot: string; frame: Record<string, unknown>; screenshotTextNotice?: string
+        screenshot: string; frame: Record<string, unknown>
       }>(
         "capture_window",
         { windowId, maxDimension, includeFloating: true },
       ))
       return {
         content: [
-          { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}${result.screenshotTextNotice ? `\n${result.screenshotTextNotice}` : ""}` },
+          { type: "text" as const, text: `frame: ${JSON.stringify(result.frame)}` },
           { type: "image" as const, data: result.screenshot, mimeType: "image/png" },
         ],
       }

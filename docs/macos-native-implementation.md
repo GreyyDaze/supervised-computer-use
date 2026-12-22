@@ -12,10 +12,10 @@ SupervisedComputerUse (executable, src/native/Sources/SupervisedComputerUse)
 ├── WindowManagement.swift window IDs, actions, bounds, placement
 ├── Windows.swift          window list and window capture
 ├── Screen.swift           displays, frames, zoom, grid, coordinates
-├── ScreenText.swift       text-region scan and controlled reveal
 ├── Vision.swift           OCR and text search
 ├── Input.swift            mouse, keyboard, typing, scrolling
 ├── Session.swift          Esc stop monitor, host app, hide/unhide
+├── System.swift           clipboard, app launching, activation, desktop waits
 ├── TextEditing.swift      targeted text edits and sensitive-field checks
 ├── DocumentWindows.swift  document and Quick Look verification
 ├── Recording.swift        frame recorder and video render

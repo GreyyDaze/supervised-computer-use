@@ -326,22 +326,6 @@ test("targeted edits and final verification preserve the SVG and leave Quick Loo
   })
 })
 
-test("screenshots no longer send a text-masking scope, even from batch parameters", async () => {
-  await withServer(["TextEdit"], { FAKE_SCREEN_TEXT: "1" }, async (client) => {
-    policy.setTask("flow", "Show me TextEdit", "msg-screen")
-    const result = await client.callTool({ name: "computer_screenshot", arguments: {} })
-    assert.notEqual(result.isError, true, body(result))
-    const calls = nativeCalls()
-    const capture = calls.find(({ method }) => method === "capture_display")
-    assert.equal(capture.params.screenshotTextScope, undefined)
-    assert.equal(calls.find(({ method }) => method === "reveal_screenshot_text"), undefined)
-    await client.callTool({ name: "computer_batch", arguments: { steps: [
-      { method: "capture_display", params: { screenshotTextScope: { mode: "all", approvedPids: [102] } } },
-    ] } })
-    assert.equal(nativeCalls().filter(({ method }) => method === "capture_display").at(-1).params.screenshotTextScope, undefined)
-  })
-})
-
 test("the user's request is found in OpenCode's message shape, and each new message is a new turn", async () => {
   const { extractIntent, latestUserTurn } = await import("../../src/plugin/intent.ts")
   const messages = [

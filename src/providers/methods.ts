@@ -50,7 +50,6 @@ export const NATIVE_METHODS: readonly string[] = [
   "ax_action",
   "edit_text",
   "capture_display",
-  "reveal_screenshot_text",
   "zoom",
   "grid",
   "ocr",

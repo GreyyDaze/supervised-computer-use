@@ -37,7 +37,6 @@ struct Frame {
 /// Frames expire after 8 captures so an old plan cannot act on a changed screen.
 final class FrameStore {
     private var frames: [String: Frame] = [:]
-    private var textScans: [String: ScreenTextScan] = [:]
     private var order: [String] = []
 
     @discardableResult
@@ -50,18 +49,6 @@ final class FrameStore {
 
     func get(_ id: String) -> Frame? {
         frames[id]
-    }
-
-    func offerText(_ scan: ScreenTextScan, for id: String) {
-        textScans[id] = scan
-    }
-
-    func revealText(frameID: String, ids: Set<Int>) throws -> String {
-        guard let frame = get(frameID), let scan = textScans.removeValue(forKey: frameID) else {
-            throw CUError.notFound("This screenshot text scan is no longer available.")
-        }
-        let candidates = Set(scan.candidates.filter { $0["revealable"] as? Bool == true }.compactMap { $0["id"] as? Int })
-        return try scan.render(frame, allow: candidates.intersection(ids))
     }
 
     func prune(keepRecent count: Int) -> Int {
@@ -83,7 +70,6 @@ final class FrameStore {
 
     private func remove(_ id: String) {
         frames.removeValue(forKey: id)
-        textScans.removeValue(forKey: id)
     }
 }
 

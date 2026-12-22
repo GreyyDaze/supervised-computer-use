@@ -167,7 +167,7 @@ npx supervised-computer-use approve --session freebuff --release
 
 Inside a task, using Code Mode, the agent works like this:
 
-1. `tools.computer_ctl.request_access({ apps: ["TextEdit"], targets: ["hello.txt"], task: "..." })`
+1. `tools.computer_ctl.request_access({ apps: ["TextEdit"], targets: ["hello.txt"] })` (the task text comes from the user's message, not from this call)
 2. `tools.computer_core.computer_launch_app({ identifier: "TextEdit" })`
 3. `tools.computer_core.computer_press({ name: "New Document" })`, `tools.computer_core.computer_type({ text: "hello" })`
 4. `tools.computer_core.computer_expect({ text: "hello" })` (add `ref` to verify one specific element, or `table` for exact rows/cells; check `status`)

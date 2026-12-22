@@ -226,16 +226,10 @@ const handlers = {
   element_at_point: () => pointed,
   menu_info: () => menu,
   record_status: () => ({ recording: false }),
-  capture_display: ({ screenshotTextScope }) => ({
+  capture_display: () => ({
     screenshot: "",
     frame: { frameId: "frame-1", width: 100, height: 100 },
-    ...(process.env.FAKE_SCREEN_TEXT && screenshotTextScope?.approvedPids.includes(frontmost.pid) ? { screenshotTextCandidates: [
-      { id: 0, variants: ["Quarterly report"] },
-      { id: 1, variants: [SECRET_KEY] },
-      { id: 2, variants: ["looks harmless", SECRET_KEY] },
-    ] } : {}),
   }),
-  reveal_screenshot_text: () => ({ screenshot: "iVBORw0KGgo=" }),
   capture_window: ({ windowId, includeFloating }) => {
     if (windowId === 99 && includeFloating !== true) {
       throw Object.assign(new Error("Window 99 is not on screen."), { code: "not_found" })

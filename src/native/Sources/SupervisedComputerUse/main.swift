@@ -156,10 +156,13 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         guard let windowID = intParam(params, "windowId").flatMap({ CGWindowID(exactly: $0) }) else {
             throw CUError.badRequest("capture_window requires an integer `windowId`.")
         }
-        return try screenshotResponse(params, store: frameStore, windowID: windowID) {
-            try captureWindow(windowId: windowID, maxDimension: intParam(params, "maxDimension"),
-                              store: frameStore, includeFloating: boolParam(params, "includeFloating", default: true))
-        }
+        let frame = try captureWindow(
+            windowId: windowID,
+            maxDimension: intParam(params, "maxDimension"),
+            store: frameStore,
+            includeFloating: boolParam(params, "includeFloating", default: true)
+        )
+        return ["screenshot": frame.png, "frame": frame.metadata]
 
     case "launch_app":
         guard let identifier = stringParam(params, "identifier") else {
@@ -228,10 +231,13 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         if let focusedRoot = state.focusedRoot { result["focusedRoot"] = focusedRoot }
         if boolParam(params, "includeScreenshot") {
             let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
-            let screenshot = try screenshotResponse(params, store: frameStore, pid: pid_t(pid)) {
-                try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
-            }
-            result.merge(screenshot) { _, new in new }
+            let screenshot = try captureDisplay(
+                displayID: displayID,
+                maxDimension: intParam(params, "maxDimension"),
+                store: frameStore
+            )
+            result["screenshot"] = screenshot.png
+            result["frame"] = screenshot.metadata
         }
         return result
 
@@ -294,15 +300,12 @@ func handle(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
 
     case "capture_display":
         let displayID = intParam(params, "displayId").flatMap { CGDirectDisplayID(exactly: $0) }
-        return try screenshotResponse(params, store: frameStore) {
-            try captureDisplay(displayID: displayID, maxDimension: intParam(params, "maxDimension"), store: frameStore)
-        }
-
-    case "reveal_screenshot_text":
-        guard let frameID = stringParam(params, "frameId"), let ids = params["allow"] as? [Int] else {
-            throw CUError.badRequest("A screenshot frame and its approved text boxes are required.")
-        }
-        return ["screenshot": try frameStore.revealText(frameID: frameID, ids: Set(ids))]
+        let frame = try captureDisplay(
+            displayID: displayID,
+            maxDimension: intParam(params, "maxDimension"),
+            store: frameStore
+        )
+        return ["screenshot": frame.png, "frame": frame.metadata]
 
     case "zoom":
         guard let frameId = stringParam(params, "frameId"),
