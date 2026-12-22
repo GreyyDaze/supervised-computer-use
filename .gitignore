@@ -15,3 +15,7 @@ video-concept.md
 
 # internal docs and notes (kept locally, not published)
 local-docs/
+
+# README backup made while packing
+.README.md.orig
+*.tgz

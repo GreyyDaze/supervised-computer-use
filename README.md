@@ -2,6 +2,8 @@
 
 Let your coding agent use the apps on your Mac - with you in control.
 
+[npm package](https://www.npmjs.com/package/supervised-computer-use): `npm install -g supervised-computer-use`
+
 ## 1. Overview
 
 AI coding agents are good at files and commands, but much of the real work on a computer happens in apps: a note, a file in Finder, a reminder, a setting. This project gives an agent hands in those apps - and keeps a person in charge of them.
