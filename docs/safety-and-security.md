@@ -43,7 +43,8 @@ Every app is classified by name and bundle id (the stricter result wins):
 
 | App class | Level | What the agent may do |
 |---|---|---|
-| Browsers, trading/broker apps | `view` | Look only. Web work goes to a browser tool |
+| Browsers | `view` (for now) | Look only today. Web work goes to a browser tool; guarded browser actions are planned |
+| Trading/broker apps | `view` | Look only. Money and trading stay with the user |
 | Terminals, code editors, IDEs | `click` | Left click, scroll and simple press |
 | Finder, System Settings, most apps | `full` | Type, keys, edits, plus the checks below |
 | Password managers | refused | Never approved |

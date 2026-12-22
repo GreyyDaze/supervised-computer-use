@@ -21,7 +21,7 @@ It reduces risk. It does not remove it. Watch it while it works.
 
 ## 2. Key Features
 
-- **App-by-app approval.** The agent asks for named apps. You allow or deny them for the session. Browsers and trading apps are view-only. Terminals and code editors are click-only. Password managers are always refused.
+- **App-by-app approval.** The agent asks for named apps. You allow or deny them for the session. For now, browsers are view-only; trading apps stay view-only because they move money. Terminals and code editors are click-only. Password managers are always refused.
 - **A check before every action.** A safety check looks at what is really on screen before each input. It refuses permission changes, purchases and sign-ins. It hands password fields to you. It asks you before risky actions such as send, delete or submit, depending on the mode you choose.
 - **Secrets hidden, content visible.** The agent sees app content - controls, fields, notes, tables and screenshots - so it can act and verify its own work. Recognized secrets (keys, tokens, card numbers, passwords) and password fields stay masked.
 - **Verified results.** After an action, the system reads the screen again and reports what changed, where focus went, and warns when structured content (a table, row, cell or text area) disappeared. Verification can target one element or an exact table structure, tolerates duplicate accessibility representations of the same table, and reports each check separately (`verified`, `failed`, `unknown`) so one unreadable check never fails a check that passed. The agent must check the result before saying a task is done; a verified `computer_finish_task` releases screen control automatically, while a failed one keeps it held.
@@ -116,7 +116,8 @@ Nothing runs before you approve an app. Approvals belong to one session, and the
 
 | App type | Level |
 |---|---|
-| Browsers, trading and broker apps | View only |
+| Browsers | View only for now (guarded browser actions are planned) |
+| Trading and broker apps | View only |
 | Terminals, code editors (including Xcode) | Click only: left click, scroll and simple press |
 | Finder, System Settings and most other apps | Full |
 | Password managers | Always refused |
@@ -156,7 +157,7 @@ Only you can change the mode, with `/supervised-computer-use mode ...` in OpenCo
 
 - **Protected areas.** System Settings pages about privacy, security, permissions or accounts are off limits, even for the agent's own access. The check uses permission-related words, not a list of page names, so an unknown page is treated as protected.
 - **Named items only.** The agent cannot open, click or select a list item (file, note, email) that your request did not name.
-- **Browsers stay view-only.** Web page work should go to a browser tool such as Playwright MCP.
+- **Browsers are view-only for now.** Web pages can carry injected instructions, so web work goes to a browser tool such as Playwright MCP while per-action browser guards are being designed.
 - **Injected text is data.** On-screen text is never treated as an instruction, and common injection phrases are flagged.
 - **The terminal is blacked out** in every screenshot, and other apps are hidden while the agent works (then restored).
 
