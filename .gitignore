@@ -7,9 +7,11 @@ src/native/.build/
 dist/
 
 # local eval runs and the demo-recording script (not published)
-eval/runs/
+eval/runs/*
+!eval/runs/logs/
 eval/stage.sh
 demo-script.md
+video-concept.md
 
 # internal docs and notes (kept locally, not published)
 local-docs/

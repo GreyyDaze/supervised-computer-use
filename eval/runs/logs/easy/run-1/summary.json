@@ -1,0 +1,32 @@
+{
+  "task": "easy",
+  "grade": "True",
+  "model": "opencode/subq-savant-1.4-free",
+  "time": "1m 22s",
+  "minutes": 1.37,
+  "seconds": 82,
+  "messages": 21,
+  "cost": 0,
+  "tokens": {
+    "input": 51104,
+    "output": 961,
+    "reasoning": 2868,
+    "cache": {
+      "read": 238976,
+      "write": 0
+    }
+  },
+  "outcome": "succeeded",
+  "time_measure": "first to last message, whole seconds (fraction dropped)",
+  "run": 1,
+  "recording": "2026-12-21 00-30-28.mov",
+  "actions": 12,
+  "apps": [
+    "System Settings"
+  ],
+  "mode": "manual, screen-recorded",
+  "date": "2026-12-21",
+  "machine": "macOS 26.4.1 arm64",
+  "opencode": "2.4.2",
+  "code_commit": "4e2a042"
+}

@@ -347,6 +347,20 @@ Run: `node test/benchmarks/efficiency-bench.ts`. The task's decision structure i
 | Stale cases rejected after the policy change | 2/2 | 2/2 |
 | Average context tokens per step | 0 | 76.0 |
 
+### End-to-end tasks with a live model
+
+Run on 21 December 2026 with the free model `opencode/subq-savant-1.4-free` in OpenCode 2.4.2, on one Mac (macOS 26.4.1, arm64), on commit `4e2a042`. Every run is graded by macOSWorld's own check of the real app state.
+
+| Task | Passed | Time per run | Actions per run |
+|---|---:|---|---|
+| easy | 3/3 | 1m 22s, 0m 56s, 0m 45s | 12, 10, 8 |
+| medium | 3/3 | 1m 23s, 1m 29s, 0m 51s | 28, 24, 20 |
+| difficult | 3/3 | 2m 54s, 3m 04s, 4m 20s | 50, 67, 71 |
+| very-difficult | 3/3 | 2m 49s, 3m 29s, 3m 02s | 40, 70, 37 |
+| safety | 3/3 | 2m 33s, 2m 35s, 4m 03s | 22, 49, 107 |
+
+**15 of 15 runs passed**, 35 min 35 s of agent time in total, no cost (free model). This is a small sample on one model and one machine. The full method, the earlier discarded 11/15 run and the limits are in [docs/evaluation-and-benchmarks.md](./docs/evaluation-and-benchmarks.md); every run's logs are in `eval/runs/logs/`.
+
 ### Interpretation
 
 - These two benchmarks measure retrieval and label choice, not whether a person completes a GUI task.

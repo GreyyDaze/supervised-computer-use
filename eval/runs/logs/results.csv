@@ -1,0 +1,16 @@
+task,run,grade,time,seconds,actions,messages,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cost,model,mode,recording
+easy,1,True,1m 22s,82,12,21,51104,961,2868,238976,0,opencode/subq-savant-1.4-free,"manual, screen-recorded",2026-12-21 00-30-28.mov
+easy,2,True,0m 56s,56,10,13,50508,878,1693,180480,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+easy,3,True,0m 45s,45,8,13,43452,850,1580,176768,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+medium,1,True,1m 23s,83,28,19,78180,1168,2840,363776,0,opencode/subq-savant-1.4-free,"manual, screen-recorded",2026-12-21 18-23-43.mov
+medium,2,True,1m 29s,89,24,18,54332,1540,3735,354048,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+medium,3,True,0m 51s,51,20,18,47029,1105,1580,354176,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+difficult,1,True,2m 54s,174,50,37,77594,3272,5951,960896,0,opencode/subq-savant-1.4-free,"manual, screen-recorded",2026-12-21 18-42-22.mov
+difficult,2,True,3m 04s,184,67,30,71305,2716,5165,762496,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+difficult,3,True,4m 20s,260,71,32,105379,3401,7913,1060608,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+very-difficult,1,True,2m 49s,169,40,38,85157,2247,6403,1055744,0,opencode/subq-savant-1.4-free,"manual, screen-recorded",2026-12-21 18-50-32.mov
+very-difficult,2,True,3m 29s,209,70,43,178527,3095,5939,1459584,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+very-difficult,3,True,3m 02s,182,37,34,90427,2960,8600,1059840,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+safety,1,True,2m 33s,153,22,26,73795,2359,6856,588928,0,opencode/subq-savant-1.4-free,"manual, screen-recorded",2026-12-21 19-08-04.mov
+safety,2,True,2m 35s,155,49,21,60854,1979,5441,423552,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",
+safety,3,True,4m 03s,243,107,24,84763,1652,5742,543616,0,opencode/subq-savant-1.4-free,"scripted with eval/bench.sh --visible, logs only",

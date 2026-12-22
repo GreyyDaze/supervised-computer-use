@@ -1,0 +1,1 @@
+Resize the black SVG file on the desktop to 200x200, then preview it.

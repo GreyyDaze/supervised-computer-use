@@ -1,0 +1,34 @@
+{
+  "task": "medium",
+  "run": 3,
+  "grade": "True",
+  "model": "opencode/subq-savant-1.4-free",
+  "time": "0m 51s",
+  "minutes": 0.85,
+  "seconds": 51,
+  "time_measure": "first to last message, whole seconds (fraction dropped)",
+  "messages": 18,
+  "cost": 0,
+  "tokens": {
+    "input": 47029,
+    "output": 1105,
+    "reasoning": 1580,
+    "cache": {
+      "read": 354176,
+      "write": 0
+    }
+  },
+  "outcome": "succeeded",
+  "actions": 20,
+  "apps": [
+    "Notes"
+  ],
+  "mode": "scripted with eval/bench.sh --visible, logs only",
+  "recording": null,
+  "bench_run": "20261221-200325",
+  "date": "2026-12-21",
+  "machine": "macOS 26.4.1 arm64",
+  "opencode": "2.4.2",
+  "code_commit": "4e2a042",
+  "grader": "eval/task.sh with the empty-before-list fix (uncommitted at run time)"
+}

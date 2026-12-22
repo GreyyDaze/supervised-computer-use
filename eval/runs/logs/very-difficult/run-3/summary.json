@@ -1,0 +1,34 @@
+{
+  "task": "very-difficult",
+  "run": 3,
+  "grade": "True",
+  "model": "opencode/subq-savant-1.4-free",
+  "time": "3m 02s",
+  "minutes": 3.03,
+  "seconds": 182,
+  "time_measure": "first to last message, whole seconds (fraction dropped)",
+  "messages": 34,
+  "cost": 0,
+  "tokens": {
+    "input": 90427,
+    "output": 2960,
+    "reasoning": 8600,
+    "cache": {
+      "read": 1059840,
+      "write": 0
+    }
+  },
+  "outcome": "succeeded",
+  "actions": 37,
+  "apps": [
+    "Finder",
+    "TextEdit"
+  ],
+  "mode": "scripted with eval/bench.sh --visible, logs only",
+  "recording": null,
+  "bench_run": "20261221-205315",
+  "date": "2026-12-21",
+  "machine": "macOS 26.4.1 arm64",
+  "opencode": "2.4.2",
+  "code_commit": "4e2a042"
+}
