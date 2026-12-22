@@ -1,6 +1,6 @@
 {
   "name": "supervised-computer-use",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Supervised computer use for coding agents on macOS: you approve each app, every action is audited, Esc stops it. MCP server plus ready setups for OpenCode, free-pi and Freebuff.",
   "type": "module",
   "license": "MIT",
