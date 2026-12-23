@@ -89,7 +89,7 @@ import {
 
 const bridge = new NativeBridge()
 type CheckStatus = "verified" | "failed" | "unknown"
-const server = new McpServer({ name: "computer-use-core", version: "0.1.4" })
+const server = new McpServer({ name: "computer-use-core", version: "0.1.5" })
 /** A smaller tool set, opt-in with COMPUTER_USE_TOOLS=core. By default every tool is listed:
  *  hiding tools did not reduce the agent's searches and removed useful paths (measured on B1/B2). */
 export const CORE_TOOLS = new Set([
