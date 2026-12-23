@@ -4,7 +4,7 @@ Let your coding agent use the apps on your Mac - with you in control.
 
 [npm package](https://www.npmjs.com/package/supervised-computer-use): `npm install -g supervised-computer-use`
 
-https://github.com/user-attachments/assets/a36b9d1f-634f-49d2-a7e9-83f20d9fb52c
+https://github.com/user-attachments/assets/55e90a99-95db-4bd0-96da-b92706381a21
 
 [Watch the demo (4:18)](https://jumpshare.com/share/qZiS6I1XckHbyZEKui5B): five real Mac tasks, the approval prompts and the safety checks.
 
