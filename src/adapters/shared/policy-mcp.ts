@@ -69,7 +69,7 @@ async function confirmOnTerminal(question: string): Promise<boolean | null> {
 }
 
 export function createPolicyServer(config: AdapterConfig): McpServer {
-  const server = new McpServer({ name: config.id, version: "0.1.3" })
+  const server = new McpServer({ name: config.id, version: "0.1.4" })
 
   server.registerTool(
     "computer_policy_check",
