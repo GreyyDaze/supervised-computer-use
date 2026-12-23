@@ -6,7 +6,7 @@ Let your coding agent use the apps on your Mac - with you in control.
 
 https://github.com/user-attachments/assets/a36b9d1f-634f-49d2-a7e9-83f20d9fb52c
 
-[Watch the demo (4:18)](https://jumpshare.com/share/iBOlxnQc8okjPnMDUepc): five real Mac tasks, the approval prompts and the safety checks.
+[Watch the demo (4:18)](https://jumpshare.com/share/qZiS6I1XckHbyZEKui5B): five real Mac tasks, the approval prompts and the safety checks.
 
 ## 1. Overview
 
